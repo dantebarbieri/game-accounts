@@ -1,0 +1,9 @@
+{
+  "name": "@danteb/accounts-svelte", "version": "0.1.0", "type": "module",
+  "files": ["src"], "svelte": "./src/index.ts", "types": "./src/index.ts",
+  "exports": { ".": { "types": "./src/index.ts", "svelte": "./src/index.ts", "default": "./src/index.ts" } },
+  "scripts": { "build": "svelte-check --tsconfig tsconfig.json", "check": "svelte-check --tsconfig tsconfig.json", "test": "vitest run --passWithNoTests" },
+  "dependencies": { "@danteb/accounts-client": "workspace:*" },
+  "peerDependencies": { "svelte": ">=5" },
+  "devDependencies": { "svelte": "^5.53.0", "svelte-check": "^4.4.2", "typescript": "^5.9.3", "vitest": "^4.0.18" }
+}
