@@ -66,6 +66,7 @@ async fn setup(db: PgPool) -> AppState {
             vapid_public_key: None,
         }),
         queue: Arc::new(Mutex::new(Matchmaker::default())),
+        shutdown: tokio::sync::watch::channel(false).1,
     }
 }
 async fn account(state: &AppState) -> Uuid {
@@ -136,6 +137,88 @@ async fn bearer(state: &AppState, id: Uuid) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shutdown_closes_both_event_streams_and_drains_server(db: PgPool) {
+    let mut state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let id = account(&state).await;
+    let token = bearer(&state, id).await;
+    sqlx::query("INSERT INTO events(account_id,kind,payload) VALUES($1,'your_turn','{}')")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
+    state.shutdown = receiver.clone();
+    let app = http::public_routes()
+        .merge(http::internal_routes())
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = receiver.wait_for(|stopping| *stopping).await;
+            })
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut streams = Vec::new();
+    for (path, credential) in [
+        ("/v1/events", token.as_str()),
+        ("/internal/v1/events", CREDENTIAL),
+    ] {
+        let mut response = client
+            .get(format!("http://{address}{path}"))
+            .bearer_auth(credential)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), response.chunk())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_some()
+        );
+        streams.push(response);
+    }
+    // Both clients stay connected while the same signal stops accepts and bodies.
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        for mut response in streams {
+            while response.chunk().await.unwrap().is_some() {}
+        }
+        server.await.unwrap();
+    })
+    .await
+    .expect("SSE clients must not hold graceful shutdown open");
+
+    // A handler racing with shutdown must also terminate without a new signal.
+    let response = http::internal_routes()
+        .with_state(state)
+        .oneshot(
+            Request::builder()
+                .uri("/internal/v1/events")
+                .header("Authorization", format!("Bearer {CREDENTIAL}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        response.into_body().collect(),
+    )
+    .await
+    .expect("already-signaled shutdown must end new streams")
+    .unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]

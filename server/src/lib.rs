@@ -26,4 +26,5 @@ pub struct AppState {
     pub auth: auth::AuthState,
     pub config: Arc<config::Config>,
     pub queue: Arc<Mutex<queue::Matchmaker>>,
+    pub shutdown: tokio::sync::watch::Receiver<bool>,
 }

@@ -48,11 +48,13 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     let key_refresh = auth.start_key_refresh();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let state = AppState {
         db,
         auth,
         config: config.clone(),
         queue: Arc::new(Mutex::new(Matchmaker::default())),
+        shutdown: shutdown_rx.clone(),
     };
     let origins = config
         .games
@@ -91,7 +93,6 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http().make_span_with(request_span));
     let public_listener = tokio::net::TcpListener::bind(config.public_bind).await?;
     let internal_listener = tokio::net::TcpListener::bind(config.internal_bind).await?;
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let tick_state = state.clone();
     let mut tick_shutdown = shutdown_rx.clone();
     let worker = tokio::spawn(async move {
@@ -99,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
         let mut count = 0u32;
         loop {
             tokio::select! {
-                _=tick_shutdown.changed()=>break,
+                _=async { let _ = tick_shutdown.wait_for(|stopping| *stopping).await; }=>break,
                 _=interval.tick()=>{
                     if let Err(error)=accounts_server::matchmaking::tick(&tick_state).await{tracing::error!(?error,"matchmaking tick failed");}
                     count+=1;
@@ -138,14 +139,14 @@ async fn main() -> anyhow::Result<()> {
             public.into_make_service_with_connect_info::<std::net::SocketAddr>()
         )
         .with_graceful_shutdown(async move {
-            let _ = pub_shutdown.changed().await;
+            let _ = pub_shutdown.wait_for(|stopping| *stopping).await;
         }),
         axum::serve(
             internal_listener,
             internal.into_make_service_with_connect_info::<std::net::SocketAddr>()
         )
         .with_graceful_shutdown(async move {
-            let _ = int_shutdown.changed().await;
+            let _ = int_shutdown.wait_for(|stopping| *stopping).await;
         })
     )?;
     worker.await?;

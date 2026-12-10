@@ -86,6 +86,12 @@ trusted chains are rejected. Do not trust forwarded identity headers.
 owner check and recent passkey reauthentication; optional outer Authelia auth is
 not a substitute. Monitor `GET /v1/ready`.
 
+SIGTERM/Ctrl-C stops both listeners and ends public and internal SSE bodies through
+the same shutdown signal, so connected event subscribers do not hold deployment
+shutdown open. Clients reconnect with their last event cursor; internal subscribers
+receive a fresh snapshot. Allow a short graceful-stop window for ordinary in-flight
+requests rather than waiting for long-lived event connections.
+
 ### OAuth and passkeys
 
 Register these exact production redirect/callback URLs with the providers:
