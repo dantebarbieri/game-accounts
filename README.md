@@ -134,6 +134,23 @@ proxies or redirects, a 10-second timeout, and bounded responses. Payloads conta
 only game, match and notification kind, encrypted with RFC 8291 and signed with
 VAPID. HTTP 404/410 and five consecutive failures remove the subscription.
 
+Account pages adapt to light/dark mode and mobile screens. Guests save their
+existing identity with a discoverable passkey (`upgrade`), then can sign in from
+another device with the ordinary passkey login prompt (including its phone/QR
+option). Settings expose enabled providers from `/v1/config` only; unconfigured
+OAuth providers have no visible buttons. Profile edits send changed fields only.
+An empty or null `flag` clears it; validation identifies `name` or `flag`, and
+legacy-reserved names point to the Skyjo claim page without merging accounts.
+
+Games can put the framework-neutral `<accounts-header>` at the top of their
+page and assign their shared `AccountsClient` to its `client` property. It shows
+the identity, guest/saved status, save/sign-in, settings and sign-out controls,
+plus explicit first-party recovery. See `packages/client/README.md` for the
+registration, framework integration and lifecycle contract. Fallback windows
+hand off both token audiences and close automatically; they never open without
+a user gesture. In fallback-only browsers, expiry requires another Connect
+account click rather than an unsafe silent iframe refresh.
+
 ## Game-server integration
 
 The `game-accounts` crate verifies Ed25519 access tokens offline with issuer,

@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "files": ["dist"],
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./header": { "types": "./dist/header.d.ts", "import": "./dist/header.js" }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/export-symbol.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
@@ -13,6 +16,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
+    "happy-dom": "^20.8.4",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   }

@@ -1,11 +1,44 @@
 import { formatAccountSymbol } from "./symbol.js";
 let token;
+let currentAccount;
+let profile;
+let configuration;
 let claimReady = false;
 const status = document.getElementById("status");
-const tell = message => { status.textContent = message; };
+const messages = {
+  invalid_name: "Choose a name with 3-20 letters, numbers, underscores or hyphens.",
+  invalid_flag: "Choose a flag or symbol from the list, or None.",
+  invalid_profile: "Check your display name and flag, then try again.",
+  name_taken: "That name is already in use. Please choose another.",
+  name_reserved: "That name is temporarily reserved. Please choose another.",
+  name_reserved_skyjo: "That name belongs to an old Skyjo account. If it is yours, use the Skyjo claim link below.",
+  rename_cooldown: "Names can change once every 30 days. You can still update your flag.",
+  legacy_claim_denied: "That old Skyjo username or password was not accepted. Check the exact capitalization and try again.",
+  full_account_required: "Save your guest account with a passkey first.",
+  reauthentication_required: "Verify with your passkey, then try again within five minutes.",
+  last_login_method: "Add another sign-in method before removing your last one.",
+  invalid_passkey: "We could not verify that passkey. Try again or choose another device.",
+  not_a_guest: "This account is already saved. You can manage passkeys in settings.",
+};
+const tell = (message, kind = "success") => { status.textContent = message; status.hidden = !message; status.dataset.kind = kind; };
+const report = error => {
+  tell(error.name === "NotAllowedError" ? "The passkey prompt was cancelled or timed out. Try again when you are ready." : messages[error.code] ?? error.message, "error");
+  document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
+};
+async function responseValue(response) {
+  const value = response.status === 204 ? {} : await response.json();
+  if (!response.ok) {
+    const error = new Error(messages[value.error] ?? value.message ?? `We could not complete that request (${response.status}). Please try again.`);
+    error.code = value.error;
+    throw error;
+  }
+  return value;
+}
+const activePage = location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
 document.querySelectorAll("[data-page]").forEach(section => {
-  section.hidden = section.dataset.page !== (location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : "login");
+  section.hidden = section.dataset.page !== activePage;
 });
+document.title = { settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
@@ -13,22 +46,19 @@ async function cookie(path, body = {}, method = "POST") {
   if (!navigator.locks) throw new Error("Web Locks are required for safe session coordination");
   const run = async () => {
     const response = await fetch(path, { method, credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
-    const value = response.status === 204 ? {} : await response.json();
-    if (!response.ok) throw new Error(value.message ?? value.error ?? `Request failed (${response.status})`);
-    return value;
+    return responseValue(response);
   };
   return path.startsWith("/v1/session/") ? navigator.locks.request("acct-session", run) : run();
 }
 async function bearer(path, body, method = "GET") {
   if (!token || token.expires_at * 1000 < Date.now() + 30_000) token = await cookie("/v1/session/ensure", { scope: "accounts", embedder_origin: location.origin });
   const response = await fetch(path, { method, credentials: "omit", redirect: "error", headers: { Authorization: `Bearer ${token.access_token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
-  return response.status === 204 ? {} : response.json();
+  return responseValue(response);
 }
 function action(selector, callback) {
   document.querySelectorAll(selector).forEach(button => button.addEventListener("click", async event => {
     event.preventDefault(); button.disabled = true; tell("");
-    try { await callback(button); } catch (error) { tell(error.message); } finally { button.disabled = false; }
+    try { await callback(button); } catch (error) { report(error); } finally { button.disabled = false; }
   }));
 }
 const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -39,20 +69,28 @@ function credentialJSON(value) {
     response: { clientDataJSON: encode(response.clientDataJSON), ...(response.attestationObject ? { attestationObject: encode(response.attestationObject), transports: response.getTransports?.() ?? [] } : {}),
       ...(response.authenticatorData ? { authenticatorData: encode(response.authenticatorData), signature: encode(response.signature), userHandle: response.userHandle ? encode(response.userHandle) : null } : {}) } };
 }
-function returnTo() { return new URLSearchParams(location.search).get("return_to") ?? location.origin; }
+function returnTo() {
+  const requested = new URLSearchParams(location.search).get("return_to");
+  return requested === location.origin || Object.hasOwn(configuration?.games ?? {}, requested) ? requested : location.origin;
+}
 action("[data-provider]", async button => {
   if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
-  const op = location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/settings" ? "link" : new URLSearchParams(location.search).get("op") ?? "login";
+  await ready;
+  const op = activePage === "claim" ? "claim" : activePage === "settings" ? currentAccount?.kind === "guest" ? "upgrade" : "link" : new URLSearchParams(location.search).get("op") === "upgrade" && currentAccount?.kind === "guest" ? "upgrade" : "login";
   const flow = await cookie("/v1/auth/flows", { op, provider: button.dataset.provider, return_to: returnTo() });
   const url = new URL(flow.url);
   if (url.protocol !== "https:" && !(location.hostname === "localhost" && url.hostname === "localhost")) throw new Error("Unsafe authentication redirect");
   location.assign(url.href);
 });
 async function passkey(register) {
+  await ready;
   if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
   if (!window.PublicKeyCredential) throw new Error("Passkeys are unavailable in this browser");
   const kind = register ? "register" : "authenticate";
-  const start = await cookie(`/v1/auth/passkeys/${kind}/start`, { op: register ? location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/settings" ? "link" : "upgrade" : location.pathname === "/settings" ? "reauth" : "login", return_to: returnTo() });
+  const op = register
+    ? activePage === "claim" ? "claim" : currentAccount?.kind === "guest" ? "upgrade" : currentAccount?.kind === "full" ? "link" : "signup"
+    : activePage === "settings" ? "reauth" : "login";
+  const start = await cookie(`/v1/auth/passkeys/${kind}/start`, { op, return_to: returnTo() });
   const options = start.publicKey ?? start.public_key ?? start.options?.publicKey ?? start.options;
   options.challenge = decode(options.challenge);
   if (register) {
@@ -66,8 +104,18 @@ async function passkey(register) {
   const credential = await navigator.credentials[register ? "create" : "get"]({ publicKey: options });
   if (!credential) throw new Error("Passkey ceremony cancelled");
   await cookie(`/v1/auth/passkeys/${kind}/finish`, { id: start.id, credential: credentialJSON(credential), label: "Passkey" });
-  token = undefined; new BroadcastChannel("accounts-session-invalidated").postMessage({ type: "clear" });
-  tell("Success. Return to your game, or open account settings.");
+  token = undefined; invalidate();
+  await loadAccount();
+  if (activePage === "settings") await loadMethods();
+  if (activePage === "claim" || activePage === "login") {
+    location.assign(returnTo() === location.origin ? "/settings" : returnTo());
+    return;
+  }
+  tell(register ? "Passkey saved. Your account is ready to use on your other devices." : "Identity verified. You can now update your sign-in methods.");
+}
+function invalidate() {
+  const channel = new BroadcastChannel("accounts-session-invalidated");
+  channel.postMessage({ type: "clear" }); channel.close();
 }
 action("#passkey-login", () => passkey(false));
 action("#passkey-register", () => passkey(true));
@@ -81,6 +129,8 @@ async function loadMethods() {
     const item = document.createElement("li"), remove = document.createElement("button");
     item.append(document.createTextNode(`${method.label ?? method.provider ?? "Passkey"} `));
     remove.textContent = "Remove";
+    remove.className = "danger";
+    remove.setAttribute("aria-label", `Remove ${method.label ?? method.provider ?? "passkey"}`);
     remove.addEventListener("click", async () => {
       remove.disabled = true;
       try {
@@ -89,14 +139,26 @@ async function loadMethods() {
           : `/v1/auth/passkeys/${encodeURIComponent(method.id ?? method.credential_id)}`;
         await cookie(path, {}, "DELETE");
         await loadMethods(); tell("Login method removed.");
-      } catch (error) { tell(error.message); remove.disabled = false; }
+      } catch (error) { report(error); remove.disabled = false; }
     });
     item.append(remove); list.append(item);
   }
 }
 document.getElementById("profile")?.addEventListener("submit", async event => {
   event.preventDefault();
-  try { await bearer("/v1/me", Object.fromEntries(new FormData(event.target)), "PATCH"); tell("Profile saved."); } catch (error) { tell(error.message); }
+  const button = event.target.querySelector("button");
+  button.disabled = true;
+  document.getElementById("claim-hint").hidden = true;
+  try {
+    await ready;
+    const values = Object.fromEntries(new FormData(event.target));
+    const body = {};
+    if (values.name !== profile.name) body.name = values.name;
+    if (values.flag !== (profile.flag ?? "")) body.flag = values.flag;
+    if (Object.keys(body).length) await bearer("/v1/me", body, "PATCH");
+    token = undefined;
+    await loadAccount(); invalidate(); tell("Profile saved.");
+  } catch (error) { report(error); } finally { button.disabled = false; }
 });
 document.getElementById("claim")?.addEventListener("submit", async event => {
   event.preventDefault();
@@ -110,10 +172,10 @@ document.getElementById("claim")?.addEventListener("submit", async event => {
     claimReady = true;
     document.getElementById("claim-methods").disabled = false;
     tell("Legacy account verified. Attach a new login method within 10 minutes. A method already used by another account cannot be moved.");
-  } catch (error) { tell(error.message); }
+  } catch (error) { report(error); }
 });
-action("#logout", async () => { await cookie("/v1/session/logout", { scope: "accounts", embedder_origin: location.origin }); token = undefined; new BroadcastChannel("accounts-session-invalidated").postMessage({ type: "clear" }); location.assign("/login"); });
-action("#logout-all", async () => { await cookie("/v1/auth/logout-all"); token = undefined; new BroadcastChannel("accounts-session-invalidated").postMessage({ type: "clear" }); tell("Signed out everywhere."); });
+action("#logout", async () => { await cookie("/v1/session/logout", { scope: "accounts", embedder_origin: location.origin }); token = undefined; invalidate(); location.assign("/login"); });
+action("#logout-all", async () => { await cookie("/v1/auth/logout-all"); token = undefined; invalidate(); location.assign("/login"); });
 action("#delete-account", async () => { if (!confirm("Permanently delete your account and credentials? Ongoing games will run out their clocks.")) return; await bearer("/v1/me", {}, "DELETE"); token = undefined; tell("Account deleted."); });
 action("#export", async () => {
   const data = await bearer("/v1/me/export");
@@ -121,12 +183,14 @@ action("#export", async () => {
   const a = document.createElement("a"); a.href = url; a.download = "accounts-export.json"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 action("#push-enable", async () => {
-  const config = await (await fetch("/v1/config", { credentials: "omit" })).json();
+  await ready;
+  const config = configuration;
   if (!config.vapid_public_key) throw new Error("Push notifications are not configured");
+  const games = [...document.querySelectorAll('#push-games input:checked')].map(input => input.value);
+  if (!games.length) throw new Error("Choose at least one game for turn reminders.");
   await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   const registration = await navigator.serviceWorker.ready;
   const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(config.vapid_public_key) });
-  const games = document.getElementById("push-games").value.split(",").map(value => value.trim()).filter(Boolean);
   const json = subscription.toJSON();
   try { await bearer("/v1/push/subscriptions", { endpoint: json.endpoint, p256dh: json.keys?.p256dh, auth: json.keys?.auth, games }, "POST"); }
   catch (error) { await subscription.unsubscribe(); throw error; }
@@ -144,10 +208,66 @@ action("#push-disable", async () => {
   }
   tell("Notifications disabled.");
 });
-if (location.pathname === "/settings") bearer("/v1/me").then(account => {
-  account = account.account ?? account;
-  document.getElementById("identity").textContent = `${formatAccountSymbol(account.flag)} ${account.name} (${account.kind})`;
-  document.querySelector('[name="name"]').value = account.name;
-  document.querySelector('[name="flag"]').value = account.flag ?? "";
-  void loadMethods().catch(error => tell(error.message));
-}).catch(error => tell(error.message));
+async function loadAccount() {
+  const account = await bearer("/v1/me");
+  currentAccount = account.account ?? account;
+  const guest = currentAccount.kind === "guest";
+  document.getElementById("passkey-register").hidden = !guest;
+  document.getElementById("login-identity").textContent = guest
+    ? `Playing as ${currentAccount.name}. Save this guest, or sign in to a previously saved account.`
+    : `You are signed in as ${currentAccount.name}. Signing in switches accounts.`;
+  if (activePage !== "settings") return;
+  profile = currentAccount;
+  document.getElementById("identity").textContent = profile.name;
+  document.getElementById("avatar").textContent = formatAccountSymbol(profile.flag);
+  document.getElementById("account-kind").textContent = guest ? "GUEST · THIS BROWSER ONLY" : "SAVED ACCOUNT";
+  document.getElementById("guest-save").hidden = !guest;
+  document.getElementById("saved-method-actions").hidden = guest;
+  document.getElementById("reauth-help").hidden = guest;
+  const link = document.getElementById("view-profile");
+  link.href = `/profiles/${encodeURIComponent(profile.id)}`; link.hidden = false;
+  document.querySelector('#profile [name="name"]').value = profile.name;
+  const select = document.querySelector('#profile [name="flag"]');
+  if (profile.flag && ![...select.options].some(option => option.value === profile.flag)) {
+    select.add(new Option(formatAccountSymbol(profile.flag), profile.flag));
+  }
+  select.value = profile.flag ?? "";
+  document.getElementById("methods-help").textContent = guest
+    ? "No sign-in method yet. Save your guest with a passkey above so you can return from any device."
+    : "Use your device's fingerprint, face or PIN. Your biometric data never leaves your device.";
+}
+async function loadPublicProfile() {
+  const id = location.pathname.split("/")[2];
+  const value = await bearer(`/v1/profiles/${encodeURIComponent(id)}`);
+  document.getElementById("public-name").textContent = `${formatAccountSymbol(value.flag)} ${value.name}`;
+  document.getElementById("public-kind").textContent = value.kind === "bot" ? "Calibrated bot · Fixed comparison ratings" : value.kind === "guest" ? "Guest player" : "Player";
+  const list = document.getElementById("public-ratings");
+  list.replaceChildren();
+  for (const rating of value.ratings ?? []) {
+    const row = document.createElement("div"), name = document.createElement("span"), score = document.createElement("strong");
+    row.className = "rating-row"; name.textContent = rating.pool; score.textContent = `${rating.rating}${rating.fixed ? " · Fixed" : rating.provisional ? " · Provisional" : ""}`;
+    row.append(name, score); list.append(row);
+  }
+  if (!list.childElementCount) list.textContent = "No rated games yet. Play an eligible all-human match to get started.";
+}
+const ready = (async () => {
+  configuration = await responseValue(await fetch("/v1/config", { credentials: "omit", redirect: "error" }));
+  for (const button of document.querySelectorAll("[data-provider]")) {
+    button.hidden = !(configuration.providers ?? []).includes(button.dataset.provider);
+  }
+  document.querySelectorAll(".providers").forEach(group => { group.hidden = !group.querySelector("button:not([hidden])"); });
+  for (const game of configuration.game_options ?? []) {
+    const label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
+    label.className = "game-toggle"; input.type = "checkbox"; input.value = game.id; input.checked = true; text.textContent = game.name;
+    label.append(input, text); document.getElementById("game-toggles").append(label);
+  }
+  const pushAvailable = !!configuration.vapid_public_key && "serviceWorker" in navigator && "PushManager" in window;
+  document.getElementById("push-enable").disabled = !pushAvailable;
+  if (!pushAvailable) document.getElementById("push-help").textContent = "Turn reminders are not available on this device or are not configured yet.";
+  const returnLink = document.getElementById("return-game");
+  returnLink.hidden = returnTo() === location.origin; returnLink.href = returnTo(); returnLink.rel = "noreferrer";
+  await loadAccount();
+  if (activePage === "settings") await loadMethods();
+  if (activePage === "public-profile") await loadPublicProfile();
+})();
+void ready.catch(report);

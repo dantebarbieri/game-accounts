@@ -11,7 +11,7 @@ const token = await accounts.getToken(); // game audience, for WS Hello
 socket.send(JSON.stringify({ type: "Hello", token }));
 const unsubscribe = accounts.subscribe(() => render(accounts.getState()));
 // On a user click if embedded storage/session coordination is unavailable:
-accounts.openPopup();
+connectButton.addEventListener("click", () => accounts.openPopup());
 // On application teardown:
 unsubscribe();
 accounts.destroy();
@@ -51,18 +51,81 @@ The design's universal hidden-iframe sharing gate is **not** satisfied by this
 fallback, despite the supported browser tests passing. Production Safari,
 real DNS/TLS and tracking-protection policies still require deployment testing.
 
+The first-party helper fetches both accounts and game audience tokens, hands them
+to the retained opener, then automatically closes. It opens only from an active
+user gesture, never on a timer or `start()`. The tokens stay in the game client's
+memory. If your browser requires this fallback, expiry/reload requires another
+explicit **Connect account** click rather than silently switching back to a
+partitioned iframe identity. Sign-out also uses a click-opened, auto-closing
+helper in that mode. A disconnected helper shows a clear timeout/close action
+after 25 seconds; it does not sit indefinitely saying "Connecting".
+
+## Reusable account header
+
+All four games can use the same framework-neutral `<accounts-header>` in their
+top header. It has no framework dependency and uses an accessible, dark-aware
+shadow DOM; profile names and flags are text, never HTML.
+
+```ts
+import { AccountsClient } from "@danteb/accounts-client";
+import {
+  registerAccountHeader,
+  type AccountHeaderElement
+} from "@danteb/accounts-client/header";
+
+// Register before creating/assigning the element. Safe to import during SSR;
+// registration is a no-op until browser customElements/HTMLElement exist.
+registerAccountHeader();
+const accounts = new AccountsClient();
+const header = document.createElement("accounts-header") as AccountHeaderElement;
+header.client = accounts;
+document.querySelector("header")!.append(header);
+void accounts.start();
+
+// Application teardown (the widget never destroys a shared client):
+header.remove();
+accounts.destroy(); // only when the application no longer needs it
+```
+
+Assign an **existing shared** `AccountsClient` to the element's `client` property,
+not an HTML attribute. No separate client is created or started by the widget.
+It reads `getState()`, subscribes while connected, and unsubscribes on removal
+or client replacement; reinserting the element resubscribes. Set `client = null`
+to detach without removing the element. The app owns `start()`/`destroy()`.
+`registerAccountHeader("my-account-header")` supports an alternate custom tag;
+repeated registration of the same tag is a no-op.
+
+Guests see **Save account** (`loginUrl("upgrade")`) and a separate **Sign in**
+(`loginUrl("login")`) for an existing account. Saved accounts show their saved
+status. Both display the profile symbol/name, **Sign out**, and **Account settings**.
+Unclaimed accounts show an unclaimed label and both authentication choices.
+The links navigate to the first-party accounts pages; the widget does not
+collect passwords, access tokens, or persist account data.
+
+When the iframe session is unavailable, **Connect account** calls `openPopup()`
+directly and synchronously from its click handler. It never opens automatically;
+popup blockers and sign-out failures produce inline live-status guidance.
+Local play remains the host game's responsibility and should continue.
+
+For Svelte or React, register the element once on the client and assign the shared
+client through the DOM element/ref after mounting. Remove the element or set its
+`client` property to `null` on teardown; do not destroy a client shared elsewhere.
+No framework-specific wrapper is required.
+
 ## Accounts-origin assets / backend contract
 
-Serve `server/static/frame.html` at `/frame`, `login.html` at `/login`,
-`settings.html` at `/settings`, `claim.html` at `/claim/skyjo`, `sw.js` at `/sw.js`,
+Serve `server/static/frame.html` at `/frame`, and the unified `index.html` at
+`/login`, `/settings`, `/claim/skyjo` and `/profiles/{id}`. Serve `sw.js` at `/sw.js`,
 and JS/CSS at `/static/*`. Frame CSP must set exact game `frame-ancestors`,
 `script-src 'self'`, `connect-src 'self'`, and no inline scripts. Do not set COOP
 `same-origin` on `/frame`: that severs the popup opener. Do not put a sandbox
 without same-origin/scripts on the frame. The parent must allow this frame in CSP.
 
 * `GET /v1/config` (public): `{games: {"https://pandemic.danteb.com":"pandemic", ...},
-  vapid_public_key?: string}`. This map is server configuration, never supplied
-  by the embedding game's message.
+  game_options:[{id,name,origin}], providers:["github"], vapid_public_key?: string}`.
+  `providers` contains only enabled OAuth providers; buttons default hidden until
+  configuration loads. Client IDs/secrets are never included. These values are
+  server configuration, never supplied by the embedding game's message.
 * Same-origin JSON `POST /v1/session/{ensure,refresh,logout}`:
   `{embedder_origin, scope:"game"|"accounts"}` → `{access_token, expires_at,
   account:{id,name,kind,flag?}}`. `expires_at` is Unix seconds. The server validates

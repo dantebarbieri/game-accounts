@@ -64,6 +64,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/popup", get(frame))
         .route("/login", get(page))
         .route("/settings", get(page))
+        .route("/profiles/{id}", get(page))
         .route("/claim/skyjo", get(page))
         .route("/admin", get(page))
 }
@@ -127,7 +128,19 @@ async fn client_config(State(state): State<AppState>) -> Json<Value> {
         .iter()
         .map(|g| (g.origin.clone(), json!(g.id)))
         .collect::<serde_json::Map<_, _>>();
-    Json(json!({"games":games,"vapid_public_key":state.config.vapid_public_key}))
+    let providers = ["discord", "github", "google"]
+        .into_iter()
+        .filter(|provider| state.auth.oauth.contains_key(*provider))
+        .collect::<Vec<_>>();
+    let game_options = state
+        .config
+        .games
+        .iter()
+        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin}))
+        .collect::<Vec<_>>();
+    Json(
+        json!({"games":games,"game_options":game_options,"providers":providers,"vapid_public_key":state.config.vapid_public_key}),
+    )
 }
 async fn internal_health(
     State(state): State<AppState>,

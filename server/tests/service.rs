@@ -138,6 +138,162 @@ async fn bearer(state: &AppState, id: Uuid) -> String {
         .to_owned()
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn profile_guest_rename_accepts_empty_flag_and_clear_without_rename_cooldown(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let id = account(&state).await;
+    sqlx::query("UPDATE accounts SET kind='guest' WHERE id=$1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let token = bearer(&state, id).await;
+    let public = http::public_routes().with_state(state.clone());
+    let (status, result) = call(
+        public.clone(),
+        "PATCH",
+        "/v1/me",
+        json!({"name":"Dante","flag":""}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    for flag in [json!("US"), Value::Null, json!("🌻"), json!("")] {
+        let (status, result) = call(
+            public.clone(),
+            "PATCH",
+            "/v1/me",
+            json!({"name":"Dante","flag":flag}),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let stored: Option<String> = sqlx::query_scalar("SELECT flag FROM accounts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored,
+            flag.as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        );
+    }
+    let (status, value) = call(
+        public.clone(),
+        "PATCH",
+        "/v1/me",
+        json!({"flag":"bad"}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(value, json!({"error":"invalid_flag","field":"flag"}));
+    let (status, value) = call(
+        public.clone(),
+        "PATCH",
+        "/v1/me",
+        json!({"name":"x"}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(value, json!({"error":"invalid_name","field":"name"}));
+    let (status, value) = call(
+        public,
+        "PATCH",
+        "/v1/me",
+        json!({"name":"AnotherName"}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(value["error"], "rename_cooldown");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn profile_name_collisions_distinguish_legacy_claim_from_taken_names(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let id = account(&state).await;
+    let legacy = account(&state).await;
+    sqlx::query("UPDATE accounts SET kind='legacy_unclaimed',name='Dante' WHERE id=$1")
+        .bind(legacy)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO skyjo_legacy_users(legacy_user_id,account_id,legacy_username) VALUES($1,$2,'Dante')")
+        .bind(Uuid::new_v4()).bind(legacy).execute(&state.db).await.unwrap();
+    let token = bearer(&state, id).await;
+    let public = http::public_routes().with_state(state.clone());
+    let (status, value) = call(
+        public.clone(),
+        "PATCH",
+        "/v1/me",
+        json!({"name":"dante","flag":""}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(value["error"], "name_reserved_skyjo");
+    sqlx::query("UPDATE accounts SET kind='full' WHERE id=$1")
+        .bind(legacy)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let (status, value) = call(public, "PATCH", "/v1/me", json!({"name":"Dante"}), &token).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(value["error"], "name_taken");
+    sqlx::query("INSERT INTO held_names(name,account_id,until_at) VALUES('ReservedName',$1,now()+interval '1 day')")
+        .bind(legacy).execute(&state.db).await.unwrap();
+    let (status, value) = call(
+        http::public_routes().with_state(state),
+        "PATCH",
+        "/v1/me",
+        json!({"name":"reservedname"}),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(value["error"], "name_reserved");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn public_config_only_lists_configured_oauth_providers_and_public_game_labels(db: PgPool) {
+    let mut state = setup(db).await;
+    let (status, config) = call(
+        http::public_routes().with_state(state.clone()),
+        "GET",
+        "/v1/config",
+        Value::Null,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(config["providers"], json!([]));
+    state.auth.oauth.insert(
+        "github".into(),
+        accounts_server::oauth::ProviderConfig {
+            client_id: "private-client".into(),
+            client_secret: "private-secret".into(),
+        },
+    );
+    let (_, config) = call(
+        http::public_routes().with_state(state),
+        "GET",
+        "/v1/config",
+        Value::Null,
+        "",
+    )
+    .await;
+    assert_eq!(config["providers"], json!(["github"]));
+    assert_eq!(config["game_options"][0]["id"], "stratego");
+    assert_eq!(config["game_options"][0]["name"], "Stratego");
+    assert!(!config.to_string().contains("private-"));
+}
+
 async fn bot_account(state: &AppState, game: &str) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO accounts(id,kind,name) VALUES($1,'bot',$2)")
