@@ -9,12 +9,12 @@ fn repeated_bot_strategy_accounts_can_fill_several_seats_but_humans_cannot() {
         seat.kind = AccountKind::Bot;
     }
     assert!(
-        open_eligibility(Pool::Skyjo, Source::RatedVsBots, true, &players)
+        !open_eligibility(Pool::Skyjo, Source::Room, true, &players)
             .unwrap()
             .eligible
     );
     players[1].account_id = players[0].account_id.clone();
-    assert!(open_eligibility(Pool::Skyjo, Source::RatedVsBots, true, &players).is_err());
+    assert!(open_eligibility(Pool::Skyjo, Source::Room, true, &players).is_err());
 }
 
 fn seats(n: u16) -> Vec<FrozenSeat> {
@@ -166,24 +166,23 @@ fn source_full_account_and_bot_rules_are_frozen_at_open() {
         seat.kind = AccountKind::Bot;
     }
 
+    for (pool, count) in [
+        (Pool::Stratego, 2),
+        (Pool::FieldTactics, 2),
+        (Pool::StrategoCorrespondence, 2),
+        (Pool::FieldTacticsCorrespondence, 2),
+        (Pool::Skyjo, 4),
+        (Pool::SorryPlayOut, 4),
+        (Pool::Pandemic, 4),
+    ] {
+        for source in [Source::Room, Source::Queue, Source::Seek] {
+            let result = open_eligibility(pool, source, true, &bot_seats[..count]).unwrap();
+            assert!(!result.eligible);
+            assert!(result.reasons.contains(&IneligibleReason::BotPresent));
+        }
+    }
     assert!(
-        open_eligibility(Pool::Skyjo, Source::RatedVsBots, true, &bot_seats)
-            .unwrap()
-            .eligible
-    );
-    assert!(
-        !open_eligibility(Pool::Skyjo, Source::Queue, true, &bot_seats)
-            .unwrap()
-            .eligible
-    );
-    assert!(
-        open_eligibility(Pool::Pandemic, Source::Room, true, &bot_seats)
-            .unwrap()
-            .eligible
-    );
-    bot_seats[1].kind = AccountKind::Full;
-    assert!(
-        !open_eligibility(Pool::Skyjo, Source::RatedVsBots, true, &bot_seats)
+        open_eligibility(Pool::Pandemic, Source::Room, true, &seats(4))
             .unwrap()
             .eligible
     );
@@ -204,8 +203,6 @@ fn short_forfeits_still_rate_but_caps_always_apply() {
     };
     let mut ctx = FinalizationContext {
         previous_pair_games_today: 0,
-        previous_bot_games_today: 0,
-        vs_bots: false,
         has_human_opponents: true,
         has_forfeit: false,
         duration_secs: 1,
@@ -225,12 +222,7 @@ fn short_forfeits_still_rate_but_caps_always_apply() {
         [IneligibleReason::PairCap]
     );
     ctx.has_human_opponents = false;
-    ctx.vs_bots = true;
-    ctx.previous_bot_games_today = 10;
-    assert_eq!(
-        final_eligibility(&open, ctx).reasons,
-        [IneligibleReason::BotCap]
-    );
+    assert!(final_eligibility(&open, ctx).eligible);
 }
 
 #[test]

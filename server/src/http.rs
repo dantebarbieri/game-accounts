@@ -292,7 +292,7 @@ async fn leaderboard(
     Path(pool): Path<String>,
 ) -> ApiResult<Json<Value>> {
     crate::social::actor(&state, &headers).await?;
-    let rows=sqlx::query("SELECT a.id,a.name::text,a.flag,a.kind,r.r,r.rd,r.games,r.algo,r.fixed FROM ratings r JOIN accounts a ON a.id=r.account_id WHERE r.pool=$1 AND a.status='active' AND (r.fixed OR (r.games>=10 AND r.last_rated_at>now()-interval '30 days')) ORDER BY CASE r.algo WHEN 'weng_lin' THEN r.r-3*r.rd ELSE r.r END DESC LIMIT 100").bind(pool).fetch_all(&state.db).await?;
+    let rows=sqlx::query("SELECT a.id,a.name::text,a.flag,a.kind,r.r,r.rd,r.games,r.algo,r.fixed FROM ratings r JOIN accounts a ON a.id=r.account_id WHERE r.pool=$1 AND a.status='active' AND a.kind<>'bot' AND NOT r.fixed AND r.games>=10 AND r.last_rated_at>now()-interval '30 days' ORDER BY CASE r.algo WHEN 'weng_lin' THEN r.r-3*r.rd ELSE r.r END DESC LIMIT 100").bind(pool).fetch_all(&state.db).await?;
     let mut rank = 0;
     Ok(Json(json!(rows.iter().map(|r|{
         let bot=r.get::<bool,_>("fixed");if !bot{rank+=1;}
