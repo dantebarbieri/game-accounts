@@ -298,7 +298,11 @@ test("event clients reconnect after EOF and restart outages with their last curs
   expect(await page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
   await page.evaluate(() => (window as any).client.destroy());
 });
-test("only one fetch SSE connection per game origin", async ({ context, request }) => {
+test("only one fetch SSE connection per game origin", async ({ context }) => {
+  // Keep the leader's request open. The shared mock normally completes SSE
+  // bodies, so its cumulative reconnect counter is not a concurrency measure.
+  const streams: import("@playwright/test").Route[] = [];
+  await context.route(`${accounts}/v1/events`, route => { streams.push(route); });
   const pages = await Promise.all([context.newPage(), context.newPage()]);
   await Promise.all(pages.map(async page => {
     await page.goto("https://pandemic.danteb.test");
@@ -316,7 +320,14 @@ test("only one fetch SSE connection per game origin", async ({ context, request 
       await (window as any).client.start();
     });
   }));
-  await expect.poll(async () => (await (await request.get(`${backend}/metrics`)).json()).sseConnections).toBe(1);
+  await expect.poll(() => streams.length).toBe(1);
+  const held = await pages[0].evaluate(async () => {
+    const locks = await navigator.locks.query();
+    return locks.held?.filter(lock => lock.name === "accounts-events:https://accounts.danteb.test").length;
+  });
+  expect(held).toBe(1);
+  expect(streams).toHaveLength(1);
+  await streams[0].abort();
   await Promise.all(pages.map(page => page.evaluate(() => (window as any).client.destroy())));
 });
 
