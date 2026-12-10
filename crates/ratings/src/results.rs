@@ -71,7 +71,6 @@ pub enum Source {
     Seek,
     Challenge,
     Backfill,
-    RatedVsBots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +78,8 @@ pub enum Source {
 pub enum IneligibleReason {
     NotRatedMode,
     HumanNotFull,
-    MixedBots,
+    BotPresent,
     PairCap,
-    BotCap,
     TooShort,
 }
 
@@ -143,17 +141,13 @@ pub fn open_eligibility(
         } else if pool.correspondence() {
             source == Source::Seek && bots == 0
         } else {
-            match source {
-                Source::Queue => bots == 0,
-                Source::RatedVsBots => humans == 1 && bots > 0,
-                _ => false,
-            }
+            source == Source::Queue
         };
     if !mode_ok {
         reasons.push(IneligibleReason::NotRatedMode);
     }
-    if pool != Pool::Pandemic && bots > 0 && (humans != 1 || source != Source::RatedVsBots) {
-        reasons.push(IneligibleReason::MixedBots);
+    if bots > 0 {
+        reasons.push(IneligibleReason::BotPresent);
     }
     Ok(Eligibility::from_reasons(reasons))
 }
@@ -162,9 +156,6 @@ pub fn open_eligibility(
 pub struct FinalizationContext {
     /// Highest count for any human-vs-human pair in the match, UTC day/pool scoped.
     pub previous_pair_games_today: u32,
-    /// Highest count for a human in explicit Rated-vs-bots mode, UTC day/pool scoped.
-    pub previous_bot_games_today: u32,
-    pub vs_bots: bool,
     pub has_human_opponents: bool,
     pub has_forfeit: bool,
     pub duration_secs: u64,
@@ -180,9 +171,6 @@ pub fn final_eligibility(open: &Eligibility, ctx: FinalizationContext) -> Eligib
     }
     if ctx.has_human_opponents && ctx.previous_pair_games_today >= 3 {
         reasons.push(IneligibleReason::PairCap);
-    }
-    if ctx.vs_bots && ctx.previous_bot_games_today >= 10 {
-        reasons.push(IneligibleReason::BotCap);
     }
     if !ctx.has_forfeit
         && (ctx.duration_secs < ctx.minimum_duration_secs || ctx.moves < ctx.minimum_moves)

@@ -1105,13 +1105,13 @@ async fn named_service_sse_payloads_reconcile_real_http_stream_without_json_tags
 }
 
 #[test]
-fn match_wire_uses_service_rfc3339_timestamps_variant_rated_bots_and_extra() {
+fn match_wire_uses_service_rfc3339_timestamps_variant_and_extra() {
     let mut open = open();
-    open.source = MatchSource::RatedBots;
+    open.source = MatchSource::Room;
     let (_, _, payload) =
         game_accounts::client::delivery_request(open.local_ref, &DeliveryItem::Open(open.clone()))
             .unwrap();
-    assert_eq!(payload["source"], "rated_bots");
+    assert_eq!(payload["source"], "room");
     assert_eq!(payload["variant"], "stratego");
     let (_, _, payload) =
         game_accounts::client::delivery_request(open.local_ref, &DeliveryItem::Outcome(forfeit()))

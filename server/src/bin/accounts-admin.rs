@@ -21,6 +21,7 @@ enum Command {
         match_id: Uuid,
         reason: String,
     },
+    VoidBotMatches,
     Bots {
         #[command(subcommand)]
         command: BotsCommand,
@@ -97,6 +98,12 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
     match cli.command {
+        Command::VoidBotMatches => {
+            let voided = rating_store::void_bot_matches(&db)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            println!("{}", json!({"bot_matches_voided":voided}));
+        }
         Command::Games {
             command: GamesCommand::AcceptingNew { game, state },
         } => {

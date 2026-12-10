@@ -165,7 +165,9 @@ of outages, so overlapping server/accounts downtime is not counted twice.
 Internal match payloads have `pool`, `rules_version`, `source`, `variant`, `rated`,
 `request_id`, `room_code` and `seats:[{seat,account_id}]`. Bots use their bot account
 ID; repeated bot strategies may occupy several seats, but a human cannot.
-Explicit rated-vs-bot rooms use `source:"rated_bots"`. Results use:
+Any bot seat makes the whole match casual in every pool, including Pandemic bot
+teammates: open returns `rated_at_open:false` with reason `bot_present`, even when
+`rated:true` was requested. Use `source:"room"` for bot rooms. Results use:
 
 ```json
 {
@@ -182,7 +184,8 @@ Explicit rated-vs-bot rooms use `source:"rated_bots"`. Results use:
 Pandemic results require `extra:{"difficulty":"<configured difficulty>","won":true}`.
 Missing fixed anchors make a result explicitly unrated (`missing_calibration`),
 not lost. Late and short results are stored; shortness affects eligibility only,
-and forfeits are exempt. Bot ratings never move in live updates. Historical
+and forfeits are exempt. Bot ratings are fixed, calibrated profile comparisons,
+never live rating opponents or human leaderboard entries. Historical
 recompute uses recorded fixed-anchor snapshots and preserves fixed rows.
 
 ## Administration
@@ -195,12 +198,22 @@ accounts-admin bots sync --manifest bots.json
 accounts-admin calibration import calibration.json
 accounts-admin recompute stratego:1v1
 accounts-admin void <match-uuid> "<reason>"
+accounts-admin void-bot-matches
 accounts-admin sync-games
 accounts-admin games accepting-new sorry off
 accounts-admin games accepting-new sorry on
 accounts-admin rotate-keys <next-kid>
 accounts-admin rotate-keys <next-kid> --compromised <compromised-kid>
 ```
+
+After deploying the bot-casual policy, run `accounts-admin void-bot-matches` once
+against the accounts database. It atomically voids historical rating-bearing
+matches with any `bot_at_open` seat (including Pandemic), marks their results
+unrated, and uses the existing ordered recompute under pool locks to rebuild human
+ratings without those events. Event rows remain as audit history but cannot replay.
+Fixed bot ratings, calibration imports and Pandemic virtual opponents are
+preserved. The command prints `bot_matches_voided`; rerunning is safe and reports
+zero when there are no new affected matches. No game database access is needed.
 
 For deploy drains, persist `games.accepting_new=false` **before** draining the
 game's own rooms. A game backend can instead call

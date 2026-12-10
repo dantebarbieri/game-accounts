@@ -43,8 +43,9 @@
 //! - Wire DTOs live in [`protocol`]. IDs are UUIDs; Rust timestamps are Unix
 //!   seconds, serialized as RFC3339 on match/event HTTP APIs (JWTs stay numeric).
 //!   `OpenMatch` includes `local_ref`; `/result` wraps `MatchResult` in `payload`.
-//!   `MatchSource::RatedBots` serializes as `rated_bots`; Pandemic uses
-//!   `source=room`, `rated=true`, and `MatchResult.extra={won,difficulty}`.
+//!   Any bot seat makes the match casual, including Pandemic teammates.
+//!   All-human Pandemic uses `source=room`, `rated=true`, and
+//!   `MatchResult.extra={won,difficulty}`.
 //!   `TimeControl` uses external snake-case tags; `AccountsEvent` uses a PascalCase
 //!   `type` discriminator, flattened beside `EventEnvelope.seq`. SSE may put the
 //!   discriminator in `event:` and sequence in `id:` instead. Generic

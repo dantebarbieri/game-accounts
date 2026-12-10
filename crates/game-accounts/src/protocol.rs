@@ -55,7 +55,6 @@ pub enum MatchSource {
     Seek,
     Challenge,
     Backfill,
-    RatedBots,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

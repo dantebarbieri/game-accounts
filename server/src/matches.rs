@@ -122,15 +122,7 @@ pub async fn open(
         || body.rules_version.len() > 100
         || body.room_code.is_empty()
         || body.room_code.len() > 32
-        || ![
-            "queue",
-            "room",
-            "seek",
-            "challenge",
-            "backfill",
-            "rated_bots",
-        ]
-        .contains(&body.source.as_str())
+        || !["queue", "room", "seek", "challenge", "backfill"].contains(&body.source.as_str())
         || body.seats.iter().any(|s| s.seat < 0)
         || body
             .seats
@@ -151,7 +143,7 @@ pub async fn open(
         .execute(&mut *tx)
         .await?;
     if let Some(row) = sqlx::query(
-        "SELECT open_payload,open_eligibility FROM matches WHERE game_id=$1 AND local_ref=$2",
+        "SELECT open_payload,open_eligibility,EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=matches.id AND p.bot_at_open) AS bot_present FROM matches WHERE game_id=$1 AND local_ref=$2",
     )
     .bind(&game_id)
     .bind(local)
@@ -160,6 +152,9 @@ pub async fn open(
     {
         if row.get::<Value, _>("open_payload") != payload {
             return Err(ApiError::conflict("open_conflict"));
+        }
+        if row.get::<bool, _>("bot_present") {
+            return Ok(Json(json!({"rated_at_open":false,"eligible":false,"reasons":["bot_present"]})));
         }
         return Ok(Json(row.get("open_eligibility")));
     }
@@ -228,10 +223,11 @@ pub async fn open(
         }
     }
     let source_ok = (body.source == "queue" && bots == 0 && (game_id != "sorry" || humans == 4))
-        || (body.source == "rated_bots" && humans == 1 && bots > 0)
         || (game_id == "pandemic" && body.source == "room" && body.rated && humans > 0);
-    let eligible = body.rated && full && source_ok && !body.pool.contains("casual");
-    let reasons = if eligible {
+    let eligible = bots == 0 && body.rated && full && source_ok && !body.pool.contains("casual");
+    let reasons = if bots > 0 {
+        vec!["bot_present"]
+    } else if eligible {
         vec![]
     } else {
         vec!["open_ineligible"]
@@ -452,7 +448,7 @@ pub async fn finalize(
         .bind(&pool)
         .execute(&mut *tx)
         .await?;
-    let row=sqlx::query("SELECT id,status,open_eligibility,source FROM matches WHERE game_id=$1 AND local_ref=$2 FOR UPDATE")
+    let row=sqlx::query("SELECT id,status,open_eligibility FROM matches WHERE game_id=$1 AND local_ref=$2 FOR UPDATE")
         .bind(game_id).bind(local).fetch_optional(&mut *tx).await?.ok_or_else(ApiError::not_found)?;
     let id: Uuid = row.get("id");
     let hash = canonical_hash(&payload);
@@ -507,12 +503,8 @@ pub async fn finalize(
     {
         reasons.push("open_ineligible");
     }
-    for player in players.iter().filter(|r| r.get::<bool, _>("bot_at_open")) {
-        let calibrated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ratings WHERE account_id=$1 AND pool=$2 AND fixed AND calibration_id IS NOT NULL)")
-            .bind(player.get::<Uuid,_>("account_id")).bind(&pool).fetch_one(&mut *tx).await?;
-        if !calibrated && !reasons.contains(&"missing_calibration") {
-            reasons.push("missing_calibration");
-        }
+    if players.iter().any(|r| r.get::<bool, _>("bot_at_open")) {
+        reasons.push("bot_present");
     }
     if pool == "pandemic:coop" {
         let difficulty = parsed
@@ -540,14 +532,7 @@ pub async fn finalize(
         .filter(|r| !r.get::<bool, _>("bot_at_open"))
         .map(|r| r.get::<Uuid, _>("account_id"))
         .collect::<Vec<_>>();
-    let versus_bots = row.get::<String, _>("source") == "rated_bots";
-    if versus_bots {
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM match_results r JOIN matches m ON m.id=r.match_id JOIN match_players p ON p.match_id=m.id WHERE p.account_id=ANY($1) AND m.pool=$2 AND m.status='finished' AND m.source='rated_bots' AND r.rated AND r.received_at>=date_trunc('day',now())")
-            .bind(&humans).bind(&pool).fetch_one(&mut *tx).await?;
-        if count >= 10 {
-            reasons.push("bot_cap");
-        }
-    } else if pool != "pandemic:coop" {
+    if pool != "pandemic:coop" {
         for (i, a) in humans.iter().enumerate() {
             for b in humans.iter().skip(i + 1) {
                 let count:i64=sqlx::query_scalar("SELECT count(*) FROM match_results r JOIN matches m ON m.id=r.match_id WHERE m.pool=$1 AND m.status='finished' AND r.rated AND r.received_at>=date_trunc('day',now()) AND EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=m.id AND p.account_id=$2) AND EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=m.id AND p.account_id=$3)")

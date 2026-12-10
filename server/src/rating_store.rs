@@ -457,6 +457,24 @@ pub async fn recompute(
     void: Option<(Uuid, String)>,
     actor: Option<Uuid>,
 ) -> ApiResult<()> {
+    recompute_inner(db, pool, void, actor, false)
+        .await
+        .map(|_| ())
+}
+
+/// One transaction voids historical bot matches and replays every affected
+/// human rating under the same pool locks used by live finalization.
+pub async fn void_bot_matches(db: &PgPool) -> ApiResult<u64> {
+    recompute_inner(db, None, None, None, true).await
+}
+
+async fn recompute_inner(
+    db: &PgPool,
+    pool: Option<String>,
+    void: Option<(Uuid, String)>,
+    actor: Option<Uuid>,
+    void_bots: bool,
+) -> ApiResult<u64> {
     let mut selected = BTreeSet::new();
     if let Some(pool) = pool {
         model(&pool)?;
@@ -484,6 +502,32 @@ pub async fn recompute(
     let mut tx = db.begin().await?;
     for pool in &selected {
         pool_lock(&mut tx, pool).await?;
+    }
+    let mut voided = 0;
+    if void_bots {
+        let ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT m.id FROM matches m JOIN rating_events e ON e.match_id=m.id \
+             WHERE m.pool=ANY($1) AND m.status<>'void' \
+             AND EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=m.id AND p.bot_at_open) \
+             ORDER BY m.id FOR UPDATE OF m",
+        )
+        .bind(selected.iter().cloned().collect::<Vec<_>>())
+        .fetch_all(&mut *tx)
+        .await?;
+        voided = ids.len() as u64;
+        sqlx::query("UPDATE matches SET status='void',void_reason='bot_present',open_eligibility=$2 WHERE id=ANY($1)")
+            .bind(&ids)
+            .bind(json!({"rated_at_open":false,"eligible":false,"reasons":["bot_present"]}))
+            .execute(&mut *tx).await?;
+        sqlx::query("UPDATE match_results SET rated=false,eligibility=$2 WHERE match_id=ANY($1)")
+            .bind(&ids)
+            .bind(json!({"eligible":false,"reasons":["bot_present"]}))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE match_players SET rated=false WHERE match_id=ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some((id, reason)) = &void {
         sqlx::query("UPDATE matches SET status='void',void_reason=$2 WHERE id=$1")
@@ -527,7 +571,9 @@ pub async fn recompute(
     crate::admin::audit(
         &mut tx,
         actor,
-        if void.is_some() {
+        if void_bots {
+            "void_bot_matches"
+        } else if void.is_some() {
             "void_match"
         } else {
             "recompute"
@@ -536,11 +582,11 @@ pub async fn recompute(
             .as_ref()
             .map(|(id, _)| id.to_string())
             .unwrap_or_else(|| selected.iter().cloned().collect::<Vec<_>>().join(",")),
-        json!({"pools":selected,"void":void}),
+        json!({"pools":selected,"void":void,"bot_matches_voided":voided}),
     )
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(voided)
 }
 
 fn game_id(pool: &str) -> ApiResult<&'static str> {

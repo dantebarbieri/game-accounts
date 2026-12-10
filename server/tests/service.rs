@@ -138,6 +138,366 @@ async fn bearer(state: &AppState, id: Uuid) -> String {
         .to_owned()
 }
 
+async fn bot_account(state: &AppState, game: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts(id,kind,name) VALUES($1,'bot',$2)")
+        .bind(id)
+        .bind(format!("b{}", id.simple()))
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO bot_profiles(account_id,game_id,strategy,strategy_version,description) VALUES($1,$2,$1::text,'1','test')")
+        .bind(id).bind(game).execute(&state.db).await.unwrap();
+    id
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bot_seats_are_casual_in_every_pool_including_old_pandemic_opens(db: PgPool) {
+    let state = setup(db).await;
+    sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES('skyjo','Skyjo','https://skyjo.example.test',$1)")
+        .bind(Sha256::digest(b"skyjo-test-credential-256-bit-value").to_vec())
+        .execute(&state.db).await.unwrap();
+    let router = http::internal_routes().with_state(state.clone());
+    let human = account(&state).await;
+    for (game, credential, pool, count) in [
+        ("stratego", CREDENTIAL, "stratego:1v1", 2),
+        ("stratego", CREDENTIAL, "fieldtactics:1v1", 2),
+        ("stratego", CREDENTIAL, "stratego:casual", 2),
+        ("stratego", CREDENTIAL, "fieldtactics:casual", 2),
+        (
+            "skyjo",
+            "skyjo-test-credential-256-bit-value",
+            "skyjo:ffa",
+            3,
+        ),
+        (
+            "skyjo",
+            "skyjo-test-credential-256-bit-value",
+            "skyjo:casual",
+            3,
+        ),
+        ("sorry", OTHER, "sorry:ffa4-playout", 4),
+        ("sorry", OTHER, "sorry:casual-playout", 4),
+        (
+            "pandemic",
+            "pandemic-test-credential-256-bit-value",
+            "pandemic:coop",
+            3,
+        ),
+    ] {
+        let bot = bot_account(&state, game).await;
+        let local = Uuid::new_v4();
+        let path = format!("/internal/v1/matches/{local}");
+        let body = json!({"pool":pool,"rules_version":"1","source":"room","rated":true,"room_code":"BOTS",
+            "seats":(0..count).map(|seat|json!({"seat":seat,"account_id":if seat==0{human}else{bot}})).collect::<Vec<_>>()});
+        let (status, eligibility) =
+            call(router.clone(), "PUT", &path, body.clone(), credential).await;
+        assert_eq!(status, StatusCode::OK, "{pool}: {eligibility}");
+        assert_eq!(eligibility["rated_at_open"], false, "{pool}");
+        assert_eq!(eligibility["reasons"], json!(["bot_present"]), "{pool}");
+        // A pre-upgrade open can have frozen rated eligibility. Both its retry
+        // and eventual result must obey today's policy without an admin repair.
+        sqlx::query("UPDATE matches SET open_eligibility='{\"eligible\":true,\"rated_at_open\":true,\"reasons\":[]}' WHERE local_ref=$1")
+            .bind(local).execute(&state.db).await.unwrap();
+        let (_, retry) = call(router.clone(), "PUT", &path, body, credential).await;
+        assert_eq!(retry["rated_at_open"], false);
+        assert_eq!(retry["reasons"], json!(["bot_present"]));
+        let (status, result) = call(
+            router.clone(), "POST", &format!("{path}/result"),
+            json!({"placements":(0..count).map(|seat|json!({"seat":seat,"place":seat+1})).collect::<Vec<_>>(),
+                "ended_at":Utc::now(),"duration_secs":120,"moves":10,
+                "extra":{"difficulty":"standard","won":true}}), credential,
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{pool}: {result}");
+        assert_eq!(result["rated"], false);
+        assert!(
+            result["eligibility"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("bot_present"))
+        );
+    }
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM rating_events")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+    let (_, rejected) = call(router, "PUT", &format!("/internal/v1/matches/{}", Uuid::new_v4()),
+        json!({"pool":"stratego:1v1","rules_version":"1","source":"rated_bots","rated":true,"room_code":"OLD","seats":[{"seat":0,"account_id":human},{"seat":1,"account_id":human}]}),
+        CREDENTIAL).await;
+    assert_eq!(rejected["error"], "invalid_match");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bots_keep_profile_comparisons_but_never_enter_human_leaderboards(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let human = account(&state).await;
+    let bot = bot_account(&state, "stratego").await;
+    for (id, fixed, rating) in [(human, false, 1500.0), (bot, true, 2200.0)] {
+        sqlx::query("INSERT INTO ratings(account_id,pool,algo,r,rd,vol,games,last_rated_at,fixed) VALUES($1,'stratego:1v1','glicko2',$2,30,0.06,20,now(),$3)")
+            .bind(id).bind(rating).bind(fixed).execute(&state.db).await.unwrap();
+    }
+    let token = bearer(&state, human).await;
+    let public = http::public_routes().with_state(state.clone());
+    let (status, leaderboard) = call(
+        public.clone(),
+        "GET",
+        "/v1/leaderboards/stratego:1v1",
+        json!(null),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(leaderboard.as_array().unwrap().len(), 1);
+    assert_eq!(leaderboard[0]["id"], json!(human));
+    assert_eq!(leaderboard[0]["rank"], 1);
+    let (status, profile) = call(
+        public.clone(),
+        "GET",
+        &format!("/v1/profiles/{bot}"),
+        json!(null),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(profile["ratings"][0]["rating"], 2200.0);
+    assert_eq!(profile["ratings"][0]["fixed"], true);
+    // Even malformed legacy non-fixed rows cannot expose a bot on the board.
+    sqlx::query("UPDATE ratings SET fixed=false WHERE account_id=$1")
+        .bind(bot)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let (_, leaderboard) = call(
+        public,
+        "GET",
+        "/v1/leaderboards/stratego:1v1",
+        json!(null),
+        &token,
+    )
+    .await;
+    assert_eq!(leaderboard.as_array().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admin_bot_repair_replays_humans_preserves_anchors_and_is_atomic_and_repeatable(
+    db: PgPool,
+) {
+    use accounts_server::{matches::ResultPayload, rating_store};
+    use sqlx::ConnectOptions;
+    let state = setup(db).await;
+    let a = account(&state).await;
+    let b = account(&state).await;
+    let only_bot_games = account(&state).await;
+    let bot = bot_account(&state, "stratego").await;
+    let pandemic_bot = bot_account(&state, "pandemic").await;
+    sqlx::query("INSERT INTO ratings(account_id,pool,algo,r,rd,vol,fixed) VALUES($1,'stratego:1v1','glicko2',1700,30,0.06,true),($2,'pandemic:coop','glicko2',1600,30,0.06,true)")
+        .bind(bot).bind(pandemic_bot).execute(&state.db).await.unwrap();
+    sqlx::query("INSERT INTO pandemic_opponents(pool,difficulty,players,r,rd) VALUES('pandemic:coop','standard',2,1700,30)")
+        .execute(&state.db).await.unwrap();
+    async fn record(
+        state: &AppState,
+        game: &str,
+        pool: &str,
+        seats: &[(Uuid, bool)],
+        ended: i64,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        let result: ResultPayload = serde_json::from_value(json!({
+            "placements":[{"seat":0,"place":1},{"seat":1,"place":2}],
+            "ended_at":chrono::DateTime::from_timestamp(ended,0).unwrap(),
+            "duration_secs":120,"moves":10,"extra":{"difficulty":"standard","won":true}
+        }))
+        .unwrap();
+        let mut tx = state.db.begin().await.unwrap();
+        // Seed the old policy's persisted events directly; new HTTP opens
+        // cannot produce these bot-bearing rating events.
+        sqlx::query("INSERT INTO matches(id,game_id,local_ref,pool,rules_version,source,time_control,open_payload,open_eligibility,room_code,status) VALUES($1,$2,$1,$3,'1','room','{}','{}','{\"eligible\":true}','PAST','finished')")
+            .bind(id).bind(game).bind(pool).execute(&mut *tx).await.unwrap();
+        for (seat, (account, bot)) in seats.iter().enumerate() {
+            sqlx::query("INSERT INTO match_players(match_id,seat,account_id,bot_at_open,rated) VALUES($1,$2,$3,$4,$5)")
+                .bind(id).bind(seat as i32).bind(account).bind(bot).bind(!bot).execute(&mut *tx).await.unwrap();
+        }
+        sqlx::query("INSERT INTO match_results(match_id,payload,payload_sha256,synthesized,rated,eligibility) VALUES($1,$2,$3,false,true,'{\"eligible\":true}')")
+            .bind(id).bind(serde_json::to_value(&result).unwrap()).bind(vec![0u8]).execute(&mut *tx).await.unwrap();
+        rating_store::apply(&mut tx, id, pool, &result, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+    let first = record(
+        &state,
+        "stratego",
+        "stratego:1v1",
+        &[(a, false), (bot, true)],
+        1000,
+    )
+    .await;
+    record(
+        &state,
+        "stratego",
+        "stratego:1v1",
+        &[(only_bot_games, false), (bot, true)],
+        1100,
+    )
+    .await;
+    let human_match = record(
+        &state,
+        "stratego",
+        "stratego:1v1",
+        &[(a, false), (b, false)],
+        2000,
+    )
+    .await;
+    let coop_bot = record(
+        &state,
+        "pandemic",
+        "pandemic:coop",
+        &[(a, false), (pandemic_bot, true)],
+        1200,
+    )
+    .await;
+    let coop_human = record(
+        &state,
+        "pandemic",
+        "pandemic:coop",
+        &[(a, false), (b, false)],
+        2100,
+    )
+    .await;
+    let fixed_before: Vec<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(r) FROM ratings r WHERE fixed ORDER BY account_id")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    let opponent_before: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM pandemic_opponents p")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let sequence: i64 = sqlx::query_scalar("SELECT seq FROM rating_events WHERE match_id=$1")
+        .bind(human_match)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let url = state.db.connect_options().to_url_lossy().to_string();
+    // A replay failure must roll back both voids and derived ratings.
+    sqlx::query("UPDATE rating_events SET algo_version='unsupported' WHERE match_id=$1")
+        .bind(human_match)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let failed = tokio::process::Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+        .env("DATABASE_URL", &url)
+        .arg("void-bot-matches")
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed.status.success());
+    let status: String = sqlx::query_scalar("SELECT status FROM matches WHERE id=$1")
+        .bind(first)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "finished");
+    let games: i32 =
+        sqlx::query_scalar("SELECT games FROM ratings WHERE account_id=$1 AND pool='stratego:1v1'")
+            .bind(a)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(games, 2);
+    sqlx::query("UPDATE rating_events SET algo_version=$2 WHERE match_id=$1")
+        .bind(human_match)
+        .bind(game_ratings::ALGORITHM_VERSION)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    for expected in [3, 0] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+            .env("DATABASE_URL", &url)
+            .arg("void-bot-matches")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(summary["bot_matches_voided"], expected);
+    }
+    let voided: i64 = sqlx::query_scalar("SELECT count(*) FROM matches m JOIN match_results r ON r.match_id=m.id WHERE m.status='void' AND m.void_reason='bot_present' AND NOT r.rated")
+        .fetch_one(&state.db).await.unwrap();
+    assert_eq!(voided, 3);
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM rating_events")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(events, 5);
+    let vanished: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM ratings WHERE account_id=$1)")
+            .bind(only_bot_games)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert!(vanished);
+    for id in [human_match, coop_human] {
+        let players: Value =
+            sqlx::query_scalar("SELECT players FROM rating_events WHERE match_id=$1")
+                .bind(id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(players[0]["before"]["games"], 0);
+        assert_eq!(players[0]["after"]["games"], 1);
+        if id == human_match {
+            let expected = game_ratings::update_glicko(
+                Default::default(),
+                Default::default(),
+                game_ratings::Score::Win,
+                2000,
+                false,
+                false,
+            )
+            .unwrap()
+            .0;
+            assert!((players[0]["after"]["r"].as_f64().unwrap() - expected.r).abs() < 1e-8);
+        } else {
+            assert_eq!(players[2]["opponent"]["difficulty"], "standard");
+            assert_eq!(players[2]["before"], players[2]["after"]);
+        }
+    }
+    let fixed_after: Vec<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(r) FROM ratings r WHERE fixed ORDER BY account_id")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(fixed_before, fixed_after);
+    let opponent_after: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM pandemic_opponents p")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(opponent_before, opponent_after);
+    let after_sequence: i64 = sqlx::query_scalar("SELECT seq FROM rating_events WHERE match_id=$1")
+        .bind(human_match)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(sequence, after_sequence);
+    rating_store::recompute(&state.db, Some("pandemic:coop".into()), None, None)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM matches WHERE id=$1")
+        .bind(coop_bot)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "void");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn game_drain_controls_are_scoped_and_stop_existing_queue_dispatch(db: PgPool) {
     let state = setup(db).await;
