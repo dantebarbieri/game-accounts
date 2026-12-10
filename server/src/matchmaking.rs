@@ -158,14 +158,30 @@ pub async fn accept(
 ) -> ApiResult<Json<Value>> {
     let account = crate::social::actor(&state, &headers).await?;
     let mut q = state.queue.lock().await;
+    let game = &q
+        .requests
+        .get(&id)
+        .ok_or_else(ApiError::not_found)?
+        .partition
+        .game;
+    let mut tx = state.db.begin().await?;
+    let accepting: bool =
+        sqlx::query_scalar("SELECT accepting_new FROM games WHERE id=$1 FOR SHARE")
+            .bind(game)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !accepting {
+        return Err(ApiError::conflict("game_draining"));
+    }
     if q.accept(id, account, Utc::now())? {
         let r = &q.requests[&id];
         sqlx::query("INSERT INTO events(game_id,kind,payload) VALUES($1,'CreateRoom',$2)")
             .bind(&r.partition.game)
             .bind(create_event(r))
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
@@ -242,6 +258,13 @@ pub async fn tick(state: &AppState) -> ApiResult<()> {
         }
     }
     let mut entries = q.entries.values().cloned().collect::<Vec<_>>();
+    let accepting: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT id FROM games WHERE accepting_new")
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .collect();
+    entries.retain(|entry| accepting.contains(&entry.partition.game));
     entries.sort_by_key(|e| e.joined);
     let mut used = std::collections::BTreeSet::new();
     for entry in &entries {

@@ -196,9 +196,24 @@ accounts-admin calibration import calibration.json
 accounts-admin recompute stratego:1v1
 accounts-admin void <match-uuid> "<reason>"
 accounts-admin sync-games
+accounts-admin games accepting-new sorry off
+accounts-admin games accepting-new sorry on
 accounts-admin rotate-keys <next-kid>
 accounts-admin rotate-keys <next-kid> --compromised <compromised-kid>
 ```
+
+For deploy drains, persist `games.accepting_new=false` **before** draining the
+game's own rooms. A game backend can instead call
+`AccountsClient::set_accepting_new(false).await?` (`true` to resume), which sends
+`POST /internal/v1/accepting-new` with `{"accepting_new":false}` using its own
+game credential. It can change only its own flag; no game ID is accepted.
+Wait for success before proceeding: the client returns HTTP/transport errors
+and does not queue this control in the match ledger. The flag survives service
+restarts and game config synchronization. New enqueues, proposals from existing
+queues and ready-check room dispatch are stopped while off; already-dispatched
+room requests and active matches are not canceled. The game must still enforce
+its local drain gate for in-flight room creation and wait for active rooms.
+Resuming matchmaking is explicit; restarting the game does not toggle the flag.
 
 Bot manifests contain `{game,bots:[{strategy,version,name,description}]}`. Bots
 have no login, sessions, friendships, blocks, reports, invites or presence; these

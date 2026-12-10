@@ -13,6 +13,33 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+pub async fn set_accepting_new(
+    db: &sqlx::PgPool,
+    game: &str,
+    accepting_new: bool,
+) -> ApiResult<()> {
+    let mut tx = db.begin().await?;
+    let changed = sqlx::query("UPDATE games SET accepting_new=$2 WHERE id=$1")
+        .bind(game)
+        .bind(accepting_new)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if changed != 1 {
+        return Err(ApiError::not_found());
+    }
+    audit(
+        &mut tx,
+        None,
+        "game_accepting_new",
+        game,
+        json!({"accepting_new":accepting_new}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn owner(state: &AppState, headers: &HeaderMap) -> ApiResult<Uuid> {
     crate::auth::require_csrf(&state.auth, headers)?;
     let claims = crate::auth::verify_cookie(&state.auth, headers).await?;

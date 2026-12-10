@@ -88,3 +88,39 @@ async fn admin_import_reads_skyjo_schema_and_retries_export_without_mutating_sou
         .unwrap();
     assert!(!no_restore.status.success());
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admin_games_accepting_new_persists_both_states_and_rejects_bad_targets(db: PgPool) {
+    sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES('sorry','Sorry','https://sorry.example','\\x1234')")
+        .execute(&db).await.unwrap();
+    let url = db.connect_options().to_url_lossy().to_string();
+    for (state, expected) in [("off", false), ("on", true)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+            .env("DATABASE_URL", &url)
+            .args(["games", "accepting-new", "sorry", state])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["accepting_new"], expected);
+        let actual: bool = sqlx::query_scalar("SELECT accepting_new FROM games WHERE id='sorry'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+    for (game, state) in [("unknown", "off"), ("sorry", "invalid")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+            .env("DATABASE_URL", &url)
+            .args(["games", "accepting-new", game, state])
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+    }
+}

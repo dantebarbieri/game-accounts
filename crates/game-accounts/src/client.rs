@@ -693,6 +693,15 @@ impl AccountsClient {
         self.best_effort("/internal/v1/presence", serde_json::to_value(presence)?)
             .await
     }
+    /// Persist this game's matchmaking admission flag before/after a deploy drain.
+    /// Errors are returned to the caller; this is not queued or retried in the ledger.
+    pub async fn set_accepting_new(&self, accepting_new: bool) -> Result<(), ClientError> {
+        self.best_effort(
+            "/internal/v1/accepting-new",
+            json!({"accepting_new":accepting_new}),
+        )
+        .await
+    }
     async fn best_effort(&self, path: &str, body: Value) -> Result<(), ClientError> {
         let response = self
             .transport
