@@ -1,3 +1,4 @@
+import { AccountsError, accountErrorMessage, fetchJson } from "./errors.js";
 const protocol = "danteb.accounts.v1";
 const embedded = window.parent !== window;
 const peer = embedded ? window.parent : window.opener;
@@ -24,9 +25,9 @@ invalidation.onmessage = () => {
   cache.clear();
   if (boundOrigin && connected()) peer.postMessage({ protocol, type: "session_changed" }, boundOrigin);
 };
-const ready = fetch("/v1/config", { credentials: "omit", redirect: "error" })
-  .then(response => { if (!response.ok) throw new Error("Accounts configuration unavailable"); return response.json(); })
+const ready = fetchJson("/v1/config", { credentials: "omit", redirect: "error" })
   .then(value => { config = value; });
+void ready.catch(error => { status.textContent = accountErrorMessage(error); });
 function subscribe(audience) {
   if (channels.has(audience)) return;
   const channel = new BroadcastChannel(`accounts-tokens:${audience}`);
@@ -63,20 +64,20 @@ async function cookieCall(action, scope) {
   const timer = setTimeout(() => controller.abort(), 20_000);
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetch(`/v1/session/${action}`, {
+      try { return await fetchJson(`/v1/session/${action}`, {
         method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ embedder_origin: boundOrigin, scope })
-      });
-      if (response.status === 409 && attempt === 0) continue;
-      if (!response.ok) throw new Error(`Session unavailable (${response.status}); open accounts first-party`);
-      return await response.json();
+      }); } catch (error) {
+        if (error instanceof AccountsError && error.status === 409 && attempt === 0) continue;
+        throw error;
+      }
     }
   } finally { clearTimeout(timer); }
 }
 async function tokenFor(data) {
-  if (webkit && window.parent !== window) throw new Error("Open the first-party accounts window for safe session coordination in this browser");
-  if (!navigator.locks) throw new Error("This browser cannot safely coordinate accounts sessions");
+  if (webkit && window.parent !== window) throw new AccountsError("first_party_required");
+  if (!navigator.locks) throw new AccountsError("locks_required");
   return navigator.locks.request("acct-session", async () => {
     const scope = data.scope === "accounts" ? "accounts" : "game";
     const audience = scope === "accounts" ? "accounts" : game;
@@ -89,7 +90,7 @@ async function tokenFor(data) {
     if (data.type === "logout") { cache.clear(); invalidation.postMessage({ type: "clear" }); }
     const raw = await cookieCall(data.type === "logout" ? "logout" : initialized ? "refresh" : "ensure", scope);
     initialized = true;
-    if (!valid(raw, audience)) throw new Error("Invalid session audience");
+    if (!valid(raw, audience)) throw new AccountsError("invalid_session");
     const result = publicResult(raw);
     const fingerprint = JSON.stringify(result.account);
     if (lastAccount && fingerprint !== lastAccount) {
@@ -129,7 +130,7 @@ window.addEventListener("message", async event => {
     if (requests.size >= 100) return;
     request = tokenFor(event.data).then(
       result => ({ protocol, id: event.data.id, type: "token", result }),
-      error => ({ protocol, id: event.data.id, type: "error", error: error.message })
+      error => ({ protocol, id: event.data.id, type: "error", error: accountErrorMessage(error), code: error instanceof AccountsError ? error.code : "unknown_error" })
     );
     requests.set(event.data.id, request);
     setTimeout(() => requests.delete(event.data.id), 30_000);

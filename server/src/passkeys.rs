@@ -1,4 +1,5 @@
 //! Resident, user-verifying passkeys; all ceremony state stays in PostgreSQL.
+//! Nickname edits use PATCH with a JSON label and require recent reauthentication.
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -31,7 +32,10 @@ pub fn router() -> Router<AuthState> {
             "/v1/auth/passkeys/authenticate/finish",
             post(authenticate_finish),
         )
-        .route("/v1/auth/passkeys/{credential_id}", delete(remove))
+        .route(
+            "/v1/auth/passkeys/{credential_id}",
+            delete(remove).patch(rename),
+        )
 }
 
 #[derive(Deserialize)]
@@ -47,6 +51,20 @@ struct Finish {
     id: Uuid,
     credential: Value,
     label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    label: String,
+}
+
+fn validate_label(label: &str) -> ApiResult<String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err(auth::bad("invalid_label"));
+    }
+    Ok(trimmed.to_owned())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,10 +172,7 @@ async fn register_finish(
     Json(body): Json<Finish>,
 ) -> ApiResult<Response> {
     auth::class_a(&state, &headers)?;
-    let label = body.label.unwrap_or_else(|| "Passkey".into());
-    if label.is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control) {
-        return Err(auth::bad("invalid_label"));
-    }
+    let label = validate_label(body.label.as_deref().unwrap_or("Passkey"))?;
     let credential: RegisterPublicKeyCredential =
         serde_json::from_value(body.credential).map_err(|_| failed())?;
     let mut tx = state.db.begin().await?;
@@ -359,6 +374,39 @@ async fn authenticate_finish(
     Ok(response)
 }
 
+async fn rename(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(credential_id): Path<String>,
+    Json(body): Json<Rename>,
+) -> ApiResult<StatusCode> {
+    auth::class_a(&state, &headers)?;
+    let (sid, account) = auth::current_session(&state, &headers).await?;
+    auth::require_reauth(&state, sid, false).await?;
+    let label = validate_label(&body.label)?;
+    let cred_id = URL_SAFE_NO_PAD
+        .decode(credential_id)
+        .map_err(|_| auth::bad("invalid_credential_id"))?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+        .bind(account.id)
+        .execute(&mut *tx)
+        .await?;
+    auth::lock_session(&mut tx, sid, account.id, true).await?;
+    let updated = sqlx::query("UPDATE passkeys SET label=$3 WHERE cred_id=$1 AND account_id=$2")
+        .bind(cred_id)
+        .bind(account.id)
+        .bind(label)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if updated == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn remove(
     State(state): State<AuthState>,
     headers: HeaderMap,
@@ -403,6 +451,222 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nickname_validation_trims_and_limits_unicode_characters() {
+        assert_eq!(validate_label("  Work laptop  ").unwrap(), "Work laptop");
+        assert!(validate_label(&"é".repeat(80)).is_ok());
+        for label in [
+            "".into(),
+            "   ".into(),
+            "a\nb".into(),
+            "\tLaptop".into(),
+            "é".repeat(81),
+        ] {
+            assert_eq!(validate_label(&label).unwrap_err().1, "invalid_label");
+        }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn nickname_management_and_metadata_are_private_and_reauthenticated(db: sqlx::PgPool) {
+        use axum::{body::Body, http::Request};
+        use chrono::{DateTime, Utc};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        async fn request(
+            state: &AuthState,
+            method: &str,
+            path: &str,
+            cookie: &str,
+            origin: &str,
+            body: Value,
+        ) -> Response {
+            auth::router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::ORIGIN, origin)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::COOKIE, cookie)
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+
+        let state = auth::tests::state(db);
+        let mut tx = state.db.begin().await.unwrap();
+        let owner = auth::create_guest(&mut tx).await.unwrap();
+        let other = auth::create_guest(&mut tx).await.unwrap();
+        sqlx::query("UPDATE accounts SET kind='full' WHERE id IN ($1,$2)")
+            .bind(owner.id)
+            .bind(other.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let (sid, refresh, _) = auth::create_session(&mut tx, &owner, "current", Some("passkey"))
+            .await
+            .unwrap();
+        for (id, account) in [
+            (b"own".as_slice(), owner.id),
+            (b"other".as_slice(), other.id),
+        ] {
+            sqlx::query("INSERT INTO passkeys(cred_id,account_id,passkey) VALUES($1,$2,'{}')")
+                .bind(id)
+                .bind(account)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let cookie = format!("{REFRESH_COOKIE}={refresh}");
+        let path = format!("/v1/auth/passkeys/{}", URL_SAFE_NO_PAD.encode(b"own"));
+        let other_path = format!("/v1/auth/passkeys/{}", URL_SAFE_NO_PAD.encode(b"other"));
+        let label = json!({"label":"  Work laptop  "});
+        for (target, cookies, origin, body, expected) in [
+            (
+                path.as_str(),
+                cookie.as_str(),
+                state.public_origin.as_str(),
+                label.clone(),
+                StatusCode::NO_CONTENT,
+            ),
+            (
+                other_path.as_str(),
+                cookie.as_str(),
+                state.public_origin.as_str(),
+                label.clone(),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                path.as_str(),
+                "",
+                state.public_origin.as_str(),
+                label.clone(),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                path.as_str(),
+                cookie.as_str(),
+                "https://evil.example",
+                label.clone(),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                path.as_str(),
+                cookie.as_str(),
+                state.public_origin.as_str(),
+                json!({"label":"  "}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/v1/auth/passkeys/!",
+                cookie.as_str(),
+                state.public_origin.as_str(),
+                label.clone(),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(
+                request(&state, "PATCH", target, cookies, origin, body)
+                    .await
+                    .status(),
+                expected
+            );
+        }
+        let response = request(
+            &state,
+            "POST",
+            "/v1/auth/methods/list",
+            &cookie,
+            &state.public_origin,
+            json!({}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let listed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listed["passkeys"].as_array().unwrap().len(), 1);
+        let key = &listed["passkeys"][0];
+        assert_eq!(key["label"], "Work laptop");
+        assert_eq!(key["id"], URL_SAFE_NO_PAD.encode(b"own"));
+        assert!(DateTime::parse_from_rfc3339(key["created_at"].as_str().unwrap()).is_ok());
+        assert!(key["last_used_at"].is_null());
+        assert!(key.get("passkey").is_none());
+        assert_eq!(listed["methods"], listed["passkeys"]);
+        let created_at = key["created_at"].clone();
+        sqlx::query("UPDATE passkeys SET last_used_at=now() WHERE cred_id=$1")
+            .bind(b"own".as_slice())
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let response = request(
+            &state,
+            "POST",
+            "/v1/auth/methods/list",
+            &cookie,
+            &state.public_origin,
+            json!({}),
+        )
+        .await;
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let listed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listed["passkeys"][0]["created_at"], created_at);
+        assert!(
+            DateTime::parse_from_rfc3339(listed["passkeys"][0]["last_used_at"].as_str().unwrap())
+                .is_ok()
+        );
+        let stored: (String, DateTime<Utc>, Option<DateTime<Utc>>) =
+            sqlx::query_as("SELECT label,created_at,last_used_at FROM passkeys WHERE cred_id=$1")
+                .bind(b"other".as_slice())
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored.0, "Passkey");
+        assert!(stored.2.is_none());
+
+        sqlx::query("UPDATE sessions SET reauth_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(sid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let response = request(
+            &state,
+            "PATCH",
+            &path,
+            &cookie,
+            &state.public_origin,
+            json!({"label":"Must not persist"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["error"],
+            "reauth_required"
+        );
+        sqlx::query("UPDATE sessions SET revoked_at=now() WHERE id=$1")
+            .bind(sid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            request(&state, "PATCH", &path, &cookie, &state.public_origin, label)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let label: String = sqlx::query_scalar("SELECT label FROM passkeys WHERE cred_id=$1")
+            .bind(b"own".as_slice())
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(label, "Work laptop");
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     async fn passkeys_only_guest_upgrade_and_cookie_free_device_login(db: sqlx::PgPool) {
         use http_body_util::BodyExt;
@@ -484,6 +748,13 @@ mod tests {
         let (_, upgraded) = read(response).await;
         assert_eq!(upgraded["account"]["id"], json!(guest.id));
         assert_eq!(upgraded["account"]["kind"], "full");
+        let created_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT created_at FROM passkeys WHERE account_id=$1 AND last_used_at IS NULL",
+        )
+        .bind(guest.id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
         let revoked: bool =
             sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1")
                 .bind(sid)
@@ -519,6 +790,28 @@ mod tests {
             .unwrap();
         let mut assertion = serde_json::to_value(assertion).unwrap();
         assertion["response"]["userHandle"] = json!(URL_SAFE_NO_PAD.encode(guest.id.as_bytes()));
+        let mut invalid_assertion = assertion.clone();
+        invalid_assertion["response"]["signature"] = json!(URL_SAFE_NO_PAD.encode([0; 64]));
+        assert!(
+            authenticate_finish(
+                State(state.clone()),
+                headers(&state, &binding),
+                Json(Finish {
+                    id: serde_json::from_value(start["id"].clone()).unwrap(),
+                    credential: invalid_assertion,
+                    label: None,
+                }),
+            )
+            .await
+            .is_err()
+        );
+        let unused: bool =
+            sqlx::query_scalar("SELECT last_used_at IS NULL FROM passkeys WHERE account_id=$1")
+                .bind(guest.id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert!(unused);
         let response = authenticate_finish(
             State(state.clone()),
             headers(&state, &binding),
@@ -534,6 +827,14 @@ mod tests {
         assert!(cookies.contains(auth::REFRESH_COOKIE));
         assert_eq!(signed_in["account"]["id"], json!(guest.id));
         assert_eq!(signed_in["account"]["kind"], "full");
+        let metadata: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT created_at,last_used_at FROM passkeys WHERE account_id=$1")
+                .bind(guest.id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(metadata.0, created_at);
+        assert!(metadata.1 >= created_at);
     }
 
     #[test]

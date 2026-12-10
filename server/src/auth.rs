@@ -775,17 +775,22 @@ async fn methods(
             "subject":row.get::<String,_>("subject")})
     })
     .collect::<Vec<_>>();
-    let passkeys =
-        sqlx::query("SELECT cred_id,label FROM passkeys WHERE account_id=$1 ORDER BY created_at")
-            .bind(account.id)
-            .fetch_all(&state.db)
-            .await?
-            .iter()
-            .map(|row| {
-                json!({"id":URL_SAFE_NO_PAD.encode(row.get::<Vec<u8>,_>("cred_id")),
-            "label":row.get::<String,_>("label")})
-            })
-            .collect::<Vec<_>>();
+    let passkeys = sqlx::query(
+        "SELECT cred_id,label,created_at,last_used_at FROM passkeys WHERE account_id=$1 ORDER BY created_at",
+    )
+    .bind(account.id)
+    .fetch_all(&state.db)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "id":URL_SAFE_NO_PAD.encode(row.get::<Vec<u8>,_>("cred_id")),
+            "label":row.get::<String,_>("label"),
+            "created_at":row.get::<DateTime<Utc>,_>("created_at"),
+            "last_used_at":row.get::<Option<DateTime<Utc>>,_>("last_used_at")
+        })
+    })
+    .collect::<Vec<_>>();
     let methods = oauth
         .iter()
         .chain(passkeys.iter())

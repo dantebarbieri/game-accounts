@@ -1,39 +1,17 @@
 import { formatAccountSymbol } from "./symbol.js";
+import { AccountsError, accountErrorMessage, fetchJson, notificationOperation } from "./errors.js";
 let token;
 let currentAccount;
 let profile;
 let configuration;
 let claimReady = false;
 const status = document.getElementById("status");
-const messages = {
-  invalid_name: "Choose a name with 3-20 letters, numbers, underscores or hyphens.",
-  invalid_flag: "Choose a flag or symbol from the list, or None.",
-  invalid_profile: "Check your display name and flag, then try again.",
-  name_taken: "That name is already in use. Please choose another.",
-  name_reserved: "That name is temporarily reserved. Please choose another.",
-  name_reserved_skyjo: "That name belongs to an old Skyjo account. If it is yours, use the Skyjo claim link below.",
-  rename_cooldown: "Names can change once every 30 days. You can still update your flag.",
-  legacy_claim_denied: "That old Skyjo username or password was not accepted. Check the exact capitalization and try again.",
-  full_account_required: "Save your guest account with a passkey first.",
-  reauthentication_required: "Verify with your passkey, then try again within five minutes.",
-  last_login_method: "Add another sign-in method before removing your last one.",
-  invalid_passkey: "We could not verify that passkey. Try again or choose another device.",
-  not_a_guest: "This account is already saved. You can manage passkeys in settings.",
-};
 const tell = (message, kind = "success") => { status.textContent = message; status.hidden = !message; status.dataset.kind = kind; };
+const placeStatus = target => { target.closest("article")?.append(status); };
 const report = error => {
-  tell(error.name === "NotAllowedError" ? "The passkey prompt was cancelled or timed out. Try again when you are ready." : messages[error.code] ?? error.message, "error");
+  tell(accountErrorMessage(error), "error");
   document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
 };
-async function responseValue(response) {
-  const value = response.status === 204 ? {} : await response.json();
-  if (!response.ok) {
-    const error = new Error(messages[value.error] ?? value.message ?? `We could not complete that request (${response.status}). Please try again.`);
-    error.code = value.error;
-    throw error;
-  }
-  return value;
-}
 const activePage = location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== activePage;
@@ -43,21 +21,20 @@ document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
 async function cookie(path, body = {}, method = "POST") {
-  if (!navigator.locks) throw new Error("Web Locks are required for safe session coordination");
+  if (!navigator.locks) throw new AccountsError("locks_required");
   const run = async () => {
-    const response = await fetch(path, { method, credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
-    return responseValue(response);
+    return fetchJson(path, { method, credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
   };
   return path.startsWith("/v1/session/") ? navigator.locks.request("acct-session", run) : run();
 }
 async function bearer(path, body, method = "GET") {
   if (!token || token.expires_at * 1000 < Date.now() + 30_000) token = await cookie("/v1/session/ensure", { scope: "accounts", embedder_origin: location.origin });
-  const response = await fetch(path, { method, credentials: "omit", redirect: "error", headers: { Authorization: `Bearer ${token.access_token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  return responseValue(response);
+  return fetchJson(path, { method, credentials: "omit", redirect: "error", headers: { Authorization: `Bearer ${token.access_token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 function action(selector, callback) {
   document.querySelectorAll(selector).forEach(button => button.addEventListener("click", async event => {
     event.preventDefault(); button.disabled = true; tell("");
+    placeStatus(button);
     try { await callback(button); } catch (error) { report(error); } finally { button.disabled = false; }
   }));
 }
@@ -74,18 +51,18 @@ function returnTo() {
   return requested === location.origin || Object.hasOwn(configuration?.games ?? {}, requested) ? requested : location.origin;
 }
 action("[data-provider]", async button => {
-  if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
+  if (location.pathname === "/claim/skyjo" && !claimReady) throw new AccountsError("claim_first");
   await ready;
   const op = activePage === "claim" ? "claim" : activePage === "settings" ? currentAccount?.kind === "guest" ? "upgrade" : "link" : new URLSearchParams(location.search).get("op") === "upgrade" && currentAccount?.kind === "guest" ? "upgrade" : "login";
   const flow = await cookie("/v1/auth/flows", { op, provider: button.dataset.provider, return_to: returnTo() });
   const url = new URL(flow.url);
-  if (url.protocol !== "https:" && !(location.hostname === "localhost" && url.hostname === "localhost")) throw new Error("Unsafe authentication redirect");
+  if (url.protocol !== "https:" && !(location.hostname === "localhost" && url.hostname === "localhost")) throw new AccountsError("unsafe_redirect");
   location.assign(url.href);
 });
 async function passkey(register) {
   await ready;
-  if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
-  if (!window.PublicKeyCredential) throw new Error("Passkeys are unavailable in this browser");
+  if (location.pathname === "/claim/skyjo" && !claimReady) throw new AccountsError("claim_first");
+  if (!window.PublicKeyCredential) throw new AccountsError("passkey_unavailable");
   const kind = register ? "register" : "authenticate";
   const op = register
     ? activePage === "claim" ? "claim" : currentAccount?.kind === "guest" ? "upgrade" : currentAccount?.kind === "full" ? "link" : "signup"
@@ -102,7 +79,7 @@ async function passkey(register) {
     options.allowCredentials?.forEach(value => { value.id = decode(value.id); });
   }
   const credential = await navigator.credentials[register ? "create" : "get"]({ publicKey: options });
-  if (!credential) throw new Error("Passkey ceremony cancelled");
+  if (!credential) throw new AccountsError("passkey_cancelled");
   await cookie(`/v1/auth/passkeys/${kind}/finish`, { id: start.id, credential: credentialJSON(credential), label: "Passkey" });
   token = undefined; invalidate();
   await loadAccount();
@@ -127,12 +104,38 @@ async function loadMethods() {
   list.replaceChildren();
   for (const method of methods.methods ?? methods) {
     const item = document.createElement("li"), remove = document.createElement("button");
-    item.append(document.createTextNode(`${method.label ?? method.provider ?? "Passkey"} `));
+    const details = document.createElement("div");
+    details.className = "method-details";
+    if (method.provider) {
+      details.textContent = method.label ?? method.provider;
+    } else {
+      const form = document.createElement("form"), label = document.createElement("label"), nickname = document.createElement("input"), save = document.createElement("button");
+      label.textContent = "Passkey nickname";
+      nickname.value = method.label ?? "Passkey"; nickname.required = true; nickname.maxLength = 80;
+      nickname.autocomplete = "off"; nickname.name = "label";
+      label.append(nickname);
+      save.textContent = "Save nickname"; save.type = "submit";
+      const dates = document.createElement("p");
+      dates.className = "small";
+      const date = value => value && Number.isFinite(Date.parse(value))
+        ? new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : null;
+      dates.textContent = `Added: ${date(method.created_at) ?? "date unavailable"} · Last used: ${date(method.last_used_at) ?? "not used yet"}`;
+      form.append(label, dates, save); details.append(form);
+      form.addEventListener("submit", async event => {
+        event.preventDefault(); save.disabled = true; placeStatus(form); tell("");
+        try {
+          await cookie(`/v1/auth/passkeys/${encodeURIComponent(method.id ?? method.credential_id)}`, { label: nickname.value }, "PATCH");
+          await loadMethods(); tell("Passkey nickname saved.");
+        } catch (error) { report(error); } finally { save.disabled = false; }
+      });
+    }
+    item.append(details);
     remove.textContent = "Remove";
     remove.className = "danger";
     remove.setAttribute("aria-label", `Remove ${method.label ?? method.provider ?? "passkey"}`);
     remove.addEventListener("click", async () => {
       remove.disabled = true;
+      placeStatus(remove);
       try {
         const path = method.provider
           ? `/v1/auth/methods/${encodeURIComponent(method.provider)}/${encodeURIComponent(method.subject)}`
@@ -146,6 +149,7 @@ async function loadMethods() {
 }
 document.getElementById("profile")?.addEventListener("submit", async event => {
   event.preventDefault();
+  placeStatus(event.target);
   const button = event.target.querySelector("button");
   button.disabled = true;
   document.getElementById("claim-hint").hidden = true;
@@ -162,6 +166,7 @@ document.getElementById("profile")?.addEventListener("submit", async event => {
 });
 document.getElementById("claim")?.addEventListener("submit", async event => {
   event.preventDefault();
+  placeStatus(event.target);
   try {
     claimReady = false;
     document.getElementById("claim-methods").disabled = true;
@@ -185,12 +190,13 @@ action("#export", async () => {
 action("#push-enable", async () => {
   await ready;
   const config = configuration;
-  if (!config.vapid_public_key) throw new Error("Push notifications are not configured");
+  if (!config.vapid_public_key) throw new AccountsError("push_unavailable");
   const games = [...document.querySelectorAll('#push-games input:checked')].map(input => input.value);
-  if (!games.length) throw new Error("Choose at least one game for turn reminders.");
-  await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  if (!games.length) throw new AccountsError("push_games_required");
+  if (Notification.permission === "denied") throw new AccountsError("notification_permission");
+  await notificationOperation(() => navigator.serviceWorker.register("/sw.js", { scope: "/" }));
   const registration = await navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(config.vapid_public_key) });
+  const subscription = await notificationOperation(() => registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(config.vapid_public_key) }));
   const json = subscription.toJSON();
   try { await bearer("/v1/push/subscriptions", { endpoint: json.endpoint, p256dh: json.keys?.p256dh, auth: json.keys?.auth, games }, "POST"); }
   catch (error) { await subscription.unsubscribe(); throw error; }
@@ -251,7 +257,7 @@ async function loadPublicProfile() {
   if (!list.childElementCount) list.textContent = "No rated games yet. Play an eligible all-human match to get started.";
 }
 const ready = (async () => {
-  configuration = await responseValue(await fetch("/v1/config", { credentials: "omit", redirect: "error" }));
+  configuration = await fetchJson("/v1/config", { credentials: "omit", redirect: "error" });
   for (const button of document.querySelectorAll("[data-provider]")) {
     button.hidden = !(configuration.providers ?? []).includes(button.dataset.provider);
   }

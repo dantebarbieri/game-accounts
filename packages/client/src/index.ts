@@ -1,5 +1,7 @@
 import { PROTOCOL, isTokenResponse, trustedReply, type Account, type Scope, type TokenResponse } from "./protocol.js";
 import { readEvents, type ServerEvent } from "./sse.js";
+import { AccountsError, accountErrorMessage, fetchJson, notificationOperation } from "./errors.js";
+export { AccountsError, accountErrorMessage };
 export { readEvents, PROTOCOL, trustedReply };
 export { formatAccountSymbol } from "./symbol.js";
 export { registerAccountHeader } from "./header.js";
@@ -75,13 +77,13 @@ export class AccountsClient {
     if (event.data.type !== "token" && event.data.type !== "error") return;
     this.pending.delete(event.data.id); clearTimeout(pending.timer);
     if (event.data.type === "token" && isTokenResponse(event.data.result)) pending.resolve(event.data.result);
-    else pending.reject(new Error(typeof event.data.error === "string" ? event.data.error : "Invalid accounts response"));
+    else pending.reject(new AccountsError(typeof event.data.code === "string" ? event.data.code : "unavailable"));
   };
   private onFocus = () => {
     if (!this.controller || !this.snapshot.account) return;
     if (this.popup && !this.popup.closed) return;
     if (this.firstPartyRequired) {
-      void this.getToken("accounts").then(() => this.resync()).catch(error => this.update({ status: "unavailable", error: error.message }));
+      void this.getToken("accounts").then(() => this.resync()).catch(error => this.update({ status: "unavailable", error: accountErrorMessage(error) }));
       return;
     }
     this.invalidateTokens();
@@ -97,7 +99,7 @@ export class AccountsClient {
     this.frame.src = `${this.origin}/frame`;
     this.frame.referrerPolicy = "no-referrer";
     this.frameLoaded = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Accounts frame timed out; open first-party sign in")), this.options.timeoutMs ?? 20_000);
+      const timer = setTimeout(() => reject(new AccountsError("unavailable")), this.options.timeoutMs ?? 20_000);
       this.frame!.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     document.body.append(this.frame);
@@ -111,7 +113,7 @@ export class AccountsClient {
       await this.resync();
       if (this.options.events !== false) this.startEvents(this.controller.signal);
     } catch (error) {
-      this.update({ status: "unavailable", error: (error as Error).message });
+      this.update({ status: "unavailable", error: accountErrorMessage(error) });
     }
   }
   async getToken(scope: Scope = "game", force = false): Promise<string> {
@@ -134,20 +136,20 @@ export class AccountsClient {
     this.tokens.set(scope, result);
     this.update({ account: result.account, status: "ready", error: undefined, ...(previous && previous !== result.account.id ? { games: [], matchmaking: null } : {}) });
     clearTimeout(this.refreshTimers.get(scope));
-    this.refreshTimers.set(scope, setTimeout(() => { void this.getToken(scope, true).catch(error => this.update({ status: "unavailable", error: error.message })); }, Math.max(1000, result.expires_at * 1000 - Date.now() - 120_000)));
+    this.refreshTimers.set(scope, setTimeout(() => { void this.getToken(scope, true).catch(error => this.update({ status: "unavailable", error: accountErrorMessage(error) })); }, Math.max(1000, result.expires_at * 1000 - Date.now() - 120_000)));
   }
   private async request(type: "token" | "logout", scope: Scope, force = false, target?: Window): Promise<TokenResponse> {
     this.mount();
-    if (!target && this.firstPartyRequired && (!this.popup || this.popup.closed)) throw new Error("Reconnect accounts using the account header button; your browser requires a first-party window.");
+    if (!target && this.firstPartyRequired && (!this.popup || this.popup.closed)) throw new AccountsError("first_party_required", "Reconnect accounts using the account header button; your browser requires a first-party window.");
     if (!target && (!this.popup || this.popup.closed)) await this.frameLoaded;
     const source = target ?? (this.popup && !this.popup.closed ? this.popup : this.frame!.contentWindow);
-    if (!source) throw new Error("Accounts window unavailable");
+    if (!source) throw new AccountsError("unavailable");
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const message = { protocol: PROTOCOL, id, type, scope, force };
       const retry = setInterval(() => source.postMessage(message, this.origin), 500);
       const cleanup = () => clearInterval(retry);
-      const timer = setTimeout(() => { cleanup(); this.pending.delete(id); reject(new Error("Accounts unavailable; open first-party sign in")); }, this.options.timeoutMs ?? 20_000);
+      const timer = setTimeout(() => { cleanup(); this.pending.delete(id); reject(new AccountsError("unavailable")); }, this.options.timeoutMs ?? 20_000);
       this.pending.set(id, {
         resolve: value => { cleanup(); resolve(value); },
         reject: error => { cleanup(); reject(error); }, timer, source
@@ -170,8 +172,8 @@ export class AccountsClient {
       this.update({ status: "connecting", error: undefined });
       this.popupCompletion = this.request(action, "accounts", true, handle).then(async accounts => {
         const game = await this.request("token", "game", true, handle);
-        if (this.popup !== handle || handle.closed) throw new Error("The accounts window closed before connecting. Select Reconnect accounts to try again.");
-        if (accounts.account.id !== game.account.id) throw new Error("Your account changed while connecting. Reconnect accounts to try again.");
+        if (this.popup !== handle || handle.closed) throw new AccountsError("unavailable", "The accounts window closed before connecting. Select Reconnect accounts to try again.");
+        if (accounts.account.id !== game.account.id) throw new AccountsError("invalid_session");
         this.acceptToken("accounts", accounts);
         this.acceptToken("game", game);
         await this.resync();
@@ -181,7 +183,7 @@ export class AccountsClient {
         // retained opener covers browsers that delay the final message.
         setTimeout(() => { handle.close(); if (this.popup === handle) this.popup = null; }, 100);
       }).catch(error => {
-        if (this.popup === handle) this.update({ status: "unavailable", error: error.message });
+        if (this.popup === handle) this.update({ status: "unavailable", error: accountErrorMessage(error) });
         throw error;
       });
       void this.popupCompletion.catch(() => {});
@@ -210,12 +212,14 @@ export class AccountsClient {
       const headers = new Headers(init.headers);
       headers.set("Authorization", `Bearer ${await this.getToken("accounts", attempt > 0)}`);
       if (init.body) headers.set("Content-Type", "application/json");
-      const response = await fetch(new URL(path, this.origin), { ...init, headers, credentials: "omit", redirect: "error" });
-      if (response.status === 401 && attempt === 0) continue;
-      if (!response.ok) throw new Error(`Accounts request failed (${response.status})`);
-      return response.status === 204 ? undefined as T : await response.json() as T;
+      try {
+        return await fetchJson<T>(new URL(path, this.origin), { ...init, headers, credentials: "omit", redirect: "error" });
+      } catch (error) {
+        if (error instanceof AccountsError && error.status === 401 && attempt === 0) continue;
+        throw error;
+      }
     }
-    throw new Error("Accounts authorization failed");
+    throw new AccountsError("unauthorized");
   }
   async resync(): Promise<void> {
     const generation = this.generation;
@@ -245,9 +249,10 @@ export class AccountsClient {
           const abort = () => stream.abort();
           signal.addEventListener("abort", abort, { once: true });
           try {
-            const response = await fetch(`${this.origin}/v1/events`, { headers, credentials: "omit", signal: stream.signal, redirect: "error" });
+            const response = await fetch(`${this.origin}/v1/events`, { headers, credentials: "omit", signal: stream.signal, redirect: "error" })
+              .catch(() => { throw new AccountsError("network"); });
             if (response.status === 401) { this.tokens.delete("accounts"); throw new Error("Token expired"); }
-            if (!response.ok || !response.body) throw new Error("Events unavailable");
+            if (!response.ok || !response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") || !response.body) throw new AccountsError("unavailable");
             await this.resync();
             this.channel?.postMessage({ type: "resync" });
             wait = 1000;
@@ -256,7 +261,7 @@ export class AccountsClient {
               this.dispatch(event, true);
             }
           } finally { clearTimeout(expiry); signal.removeEventListener("abort", abort); stream.abort(); }
-        } catch { if (!signal.aborted) this.update({ status: "unavailable", error: "Accounts unavailable; existing games can continue." }); }
+        } catch (error) { if (!signal.aborted) this.update({ status: "unavailable", error: accountErrorMessage(error) }); }
         await delay(wait, signal); wait = Math.min(wait * 2, 30_000);
       }
     };
@@ -287,10 +292,10 @@ export class AccountsClient {
 
 export async function enablePush(client: AccountsClient, vapidPublicKey: string, games: string[] = []): Promise<PushSubscription> {
   if (window.location.origin !== "https://accounts.danteb.com" && window.location.hostname !== "localhost") throw new Error("Enable notifications on the accounts page");
-  const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  const registration = await notificationOperation(() => navigator.serviceWorker.register("/sw.js", { scope: "/" }));
   await navigator.serviceWorker.ready;
   const key = Uint8Array.from(atob(vapidPublicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const subscription = await notificationOperation(() => registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
   const json = subscription.toJSON();
   try { await client.api("/v1/push/subscriptions", { method: "POST", body: JSON.stringify({ endpoint: json.endpoint, p256dh: json.keys?.p256dh, auth: json.keys?.auth, games }) }); }
   catch (error) { await subscription.unsubscribe(); throw error; }
