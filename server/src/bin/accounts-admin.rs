@@ -1,0 +1,119 @@
+use accounts_server::{admin, config::Config, rating_store};
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    GrantOwner {
+        account: Uuid,
+    },
+    Recompute {
+        pool: String,
+    },
+    Void {
+        match_id: Uuid,
+        reason: String,
+    },
+    Bots {
+        #[command(subcommand)]
+        command: BotsCommand,
+    },
+    Calibration {
+        #[command(subcommand)]
+        command: CalibrationCommand,
+    },
+    SyncGames,
+    RotateKeys {
+        target_kid: String,
+        #[arg(long)]
+        compromised: Option<String>,
+    },
+}
+#[derive(Subcommand)]
+enum BotsCommand {
+    Sync {
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum CalibrationCommand {
+    Import { file: std::path::PathBuf },
+}
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt().with_env_filter("info").init();
+    let cli = Cli::parse();
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var("DATABASE_URL")?)
+        .await?;
+    sqlx::migrate!("./migrations").run(&db).await?;
+    match cli.command {
+        Command::RotateKeys {
+            target_kid,
+            compromised,
+        } => {
+            accounts_server::keys::rotate_keys(&db, &target_kid, compromised.as_deref())
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        }
+        Command::GrantOwner { account } => {
+            let mut tx = db.begin().await?;
+            let changed = sqlx::query(
+                "UPDATE accounts SET is_owner=true WHERE id=$1 AND kind='full' AND status='active'",
+            )
+            .bind(account)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            anyhow::ensure!(changed == 1, "full active account not found");
+            admin::audit(
+                &mut tx,
+                None,
+                "grant_owner",
+                &account.to_string(),
+                json!({}),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            tx.commit().await?;
+        }
+        Command::Recompute { pool } => rating_store::recompute(&db, Some(pool), None, None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?,
+        Command::Void { match_id, reason } => {
+            rating_store::recompute(&db, None, Some((match_id, reason)), None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        }
+        Command::Bots {
+            command: BotsCommand::Sync { manifest },
+        } => admin::sync_bots(&db, serde_json::from_slice(&std::fs::read(manifest)?)?).await?,
+        Command::Calibration {
+            command: CalibrationCommand::Import { file },
+        } => {
+            let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+            rating_store::import_calibration(&db, value)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
+        Command::SyncGames => {
+            let config = Config::from_env()?;
+            for game in &config.games {
+                let credential = std::fs::read_to_string(&game.credential_file)?;
+                anyhow::ensure!(credential.trim().len() >= 32, "game credential too short");
+                sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,origin=excluded.origin,credential_hash=excluded.credential_hash")
+                    .bind(&game.id).bind(&game.display_name).bind(&game.origin).bind(Sha256::digest(credential.trim().as_bytes()).to_vec()).execute(&db).await?;
+            }
+        }
+    }
+    Ok(())
+}

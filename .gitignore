@@ -1,0 +1,9 @@
+/target/
+/target-linux/
+node_modules/
+dist/
+.env
+*.pem
+*.key
+playwright-report/
+test-results/

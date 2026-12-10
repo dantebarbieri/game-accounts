@@ -1,0 +1,445 @@
+//! Resident, user-verifying passkeys; all ceremony state stays in PostgreSQL.
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{delete, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+use webauthn_rs::prelude::*;
+
+use crate::{
+    auth::{self, Account, AuthState, FLOW_COOKIE, REFRESH_COOKIE},
+    error::{ApiError, ApiResult},
+    oauth,
+};
+
+pub fn router() -> Router<AuthState> {
+    Router::new()
+        .route("/v1/auth/passkeys/register/start", post(register_start))
+        .route("/v1/auth/passkeys/register/finish", post(register_finish))
+        .route(
+            "/v1/auth/passkeys/authenticate/start",
+            post(authenticate_start),
+        )
+        .route(
+            "/v1/auth/passkeys/authenticate/finish",
+            post(authenticate_finish),
+        )
+        .route("/v1/auth/passkeys/{credential_id}", delete(remove))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    op: String,
+    return_to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Finish {
+    id: Uuid,
+    credential: Value,
+    label: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Registration {
+    state: PasskeyRegistration,
+    user_id: Uuid,
+    name: String,
+}
+
+fn failed() -> ApiError {
+    auth::bad("invalid_passkey")
+}
+
+fn start_response(id: Uuid, options: Value, binding: &str) -> ApiResult<Response> {
+    let public_key = options
+        .get("publicKey")
+        .cloned()
+        .ok_or_else(auth::internal)?;
+    let mut response = Json(json!({"id":id,"publicKey":public_key})).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        auth::cookie_header(FLOW_COOKIE, binding, 600)?,
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn register_start(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<Start>,
+) -> ApiResult<Response> {
+    auth::class_a(&state, &headers)?;
+    if !matches!(body.op.as_str(), "signup" | "upgrade" | "link") {
+        return Err(auth::bad("invalid_operation"));
+    }
+    let (flow, binding) = oauth::new_flow(
+        &state,
+        &headers,
+        &body.op,
+        "passkey-register",
+        &body.return_to,
+    )
+    .await?;
+    let (user_id, name) = if let Some(id) = flow.account_id {
+        let name: String = sqlx::query_scalar("SELECT name::text FROM accounts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+        (id, name)
+    } else {
+        let id = Uuid::new_v4();
+        (id, format!("Player-{}", &id.simple().to_string()[..12]))
+    };
+    let stored: Vec<Value> = sqlx::query_scalar("SELECT passkey FROM passkeys WHERE account_id=$1")
+        .bind(user_id)
+        .fetch_all(&state.db)
+        .await?;
+    let exclude = stored
+        .into_iter()
+        .map(serde_json::from_value::<Passkey>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| auth::internal())?
+        .iter()
+        .map(|key| key.cred_id().clone())
+        .collect::<Vec<_>>();
+    let (options, registration) = state
+        .webauthn
+        .start_passkey_registration(user_id, &name, &name, Some(exclude))
+        .map_err(|_| failed())?;
+    let mut options = serde_json::to_value(options).map_err(|_| auth::internal())?;
+    require_resident_options(&mut options)?;
+    let ceremony = Registration {
+        state: registration,
+        user_id,
+        name,
+    };
+    sqlx::query("UPDATE auth_flows SET ceremony=$2 WHERE id=$1")
+        .bind(flow.id)
+        .bind(serde_json::to_value(ceremony).map_err(|_| auth::internal())?)
+        .execute(&state.db)
+        .await?;
+    start_response(flow.id, options, &binding)
+}
+
+fn require_resident_options(options: &mut Value) -> ApiResult<()> {
+    // webauthn-rs's Passkey registration intentionally defaults to non-resident.
+    // Keep its UV-required verification state, but require discoverability in
+    // the browser options; login also requires a verified resident user handle.
+    let selection = options
+        .pointer_mut("/publicKey/authenticatorSelection")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(auth::internal)?;
+    selection.insert("residentKey".into(), json!("required"));
+    selection.insert("requireResidentKey".into(), json!(true));
+    selection.insert("userVerification".into(), json!("required"));
+    Ok(())
+}
+
+async fn register_finish(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<Finish>,
+) -> ApiResult<Response> {
+    auth::class_a(&state, &headers)?;
+    let label = body.label.unwrap_or_else(|| "Passkey".into());
+    if label.is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err(auth::bad("invalid_label"));
+    }
+    let credential: RegisterPublicKeyCredential =
+        serde_json::from_value(body.credential).map_err(|_| failed())?;
+    let mut tx = state.db.begin().await?;
+    let flow = oauth::lock_flow(&mut tx, &headers, body.id, "passkey-register").await?;
+    oauth::check_flow_session(&state, &headers, &flow).await?;
+    let registration: Registration =
+        serde_json::from_value(flow.ceremony.clone().ok_or_else(failed)?).map_err(|_| failed())?;
+    let passkey = state
+        .webauthn
+        .finish_passkey_registration(&credential, &registration.state)
+        .map_err(|_| failed())?;
+    crate::keys::lock(&mut tx).await?;
+    let user_id = registration.user_id;
+    if flow.op == "signup" {
+        sqlx::query("INSERT INTO accounts(id,name,kind) VALUES($1,$2,'full')")
+            .bind(user_id)
+            .bind(&registration.name)
+            .execute(&mut *tx)
+            .await?;
+    } else if flow.account_id != Some(user_id) {
+        return Err(auth::unauthorized());
+    }
+    let mut account = sqlx::query_as::<_, Account>(
+        "SELECT id,name::text,kind,flag FROM accounts WHERE id=$1 AND status='active' FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(auth::unauthorized)?;
+    if let Some(sid) = flow.session_id {
+        auth::lock_session(&mut tx, sid, account.id, flow.op == "link").await?;
+    }
+    if (flow.op == "upgrade" && account.kind != "guest")
+        || (flow.op == "link" && account.kind != "full")
+        || !matches!(flow.op.as_str(), "signup" | "link" | "upgrade")
+    {
+        return Err(auth::unauthorized());
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO passkeys(cred_id,account_id,passkey,label) VALUES($1,$2,$3,$4)
+        ON CONFLICT(cred_id) DO NOTHING",
+    )
+    .bind(passkey.cred_id().as_slice())
+    .bind(user_id)
+    .bind(serde_json::to_value(&passkey).map_err(|_| auth::internal())?)
+    .bind(label)
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() != 1 {
+        return Err(auth::conflict("credential_already_registered"));
+    }
+    if flow.op == "upgrade" {
+        sqlx::query("UPDATE accounts SET kind='full' WHERE id=$1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        account.kind = "full".into();
+    }
+    oauth::consume(&mut tx, flow.id).await?;
+    let mut response =
+        Json(json!({"ok":true,"return_to":flow.return_to,"account":account})).into_response();
+    if flow.op != "link" {
+        if let Ok((old_sid, _)) = auth::current_session(&state, &headers).await {
+            auth::revoke(&mut tx, old_sid).await?;
+        }
+        let (_, refresh, age) =
+            auth::create_session(&mut tx, &account, &state.keys.current_kid, Some("passkey"))
+                .await?;
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            auth::cookie_header(REFRESH_COOKIE, &refresh, age)?,
+        );
+    }
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, auth::cookie_header(FLOW_COOKIE, "", 0)?);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    tx.commit().await?;
+    Ok(response)
+}
+
+async fn authenticate_start(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<Start>,
+) -> ApiResult<Response> {
+    auth::class_a(&state, &headers)?;
+    if !matches!(body.op.as_str(), "login" | "reauth") {
+        return Err(auth::bad("invalid_operation"));
+    }
+    let (flow, binding) = oauth::new_flow(
+        &state,
+        &headers,
+        &body.op,
+        "passkey-authenticate",
+        &body.return_to,
+    )
+    .await?;
+    let (options, authentication) = state
+        .webauthn
+        .start_discoverable_authentication()
+        .map_err(|_| failed())?;
+    sqlx::query("UPDATE auth_flows SET ceremony=$2 WHERE id=$1")
+        .bind(flow.id)
+        .bind(serde_json::to_value(authentication).map_err(|_| auth::internal())?)
+        .execute(&state.db)
+        .await?;
+    // Conditional mediation is optional UI, not part of the proof. A normal
+    // explicit login dialog works with the same discoverable challenge.
+    start_response(
+        flow.id,
+        serde_json::to_value(options).map_err(|_| auth::internal())?,
+        &binding,
+    )
+}
+
+async fn authenticate_finish(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<Finish>,
+) -> ApiResult<Response> {
+    auth::class_a(&state, &headers)?;
+    let credential: PublicKeyCredential =
+        serde_json::from_value(body.credential).map_err(|_| failed())?;
+    let mut tx = state.db.begin().await?;
+    let flow = oauth::lock_flow(&mut tx, &headers, body.id, "passkey-authenticate").await?;
+    oauth::check_flow_session(&state, &headers, &flow).await?;
+    let authentication: DiscoverableAuthentication =
+        serde_json::from_value(flow.ceremony.clone().ok_or_else(failed)?).map_err(|_| failed())?;
+    let (user_id, cred_id) = state
+        .webauthn
+        .identify_discoverable_authentication(&credential)
+        .map_err(|_| failed())?;
+    if flow.op == "reauth" && flow.account_id != Some(user_id) {
+        return Err(auth::unauthorized());
+    }
+    crate::keys::lock(&mut tx).await?;
+    let account = sqlx::query_as::<_, Account>(
+        "SELECT id,name::text,kind,flag FROM accounts WHERE id=$1 AND status='active' AND kind='full' FOR UPDATE")
+        .bind(user_id).fetch_optional(&mut *tx).await?.ok_or_else(auth::unauthorized)?;
+    let row =
+        sqlx::query("SELECT passkey FROM passkeys WHERE cred_id=$1 AND account_id=$2 FOR UPDATE")
+            .bind(cred_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(auth::unauthorized)?;
+    if let Some(sid) = flow.session_id {
+        auth::lock_session(&mut tx, sid, account.id, false).await?;
+    }
+    let mut passkey: Passkey =
+        serde_json::from_value(row.get("passkey")).map_err(|_| auth::internal())?;
+    let discoverable = DiscoverableKey::from(passkey.clone());
+    let result = state
+        .webauthn
+        .finish_discoverable_authentication(&credential, authentication, &[discoverable])
+        .map_err(|_| failed())?;
+    if !result.user_verified() {
+        return Err(failed());
+    }
+    passkey.update_credential(&result).ok_or_else(failed)?;
+    sqlx::query("UPDATE passkeys SET passkey=$2,last_used_at=now() WHERE cred_id=$1")
+        .bind(cred_id)
+        .bind(serde_json::to_value(passkey).map_err(|_| auth::internal())?)
+        .execute(&mut *tx)
+        .await?;
+    oauth::consume(&mut tx, flow.id).await?;
+    let mut response =
+        Json(json!({"ok":true,"return_to":flow.return_to,"account":account})).into_response();
+    if flow.op == "reauth" {
+        sqlx::query("UPDATE sessions SET reauth_at=now(),reauth_method='passkey' WHERE id=$1 AND revoked_at IS NULL")
+            .bind(flow.session_id.ok_or_else(auth::unauthorized)?).execute(&mut *tx).await?;
+    } else {
+        if let Ok((sid, _)) = auth::current_session(&state, &headers).await {
+            auth::revoke(&mut tx, sid).await?;
+        }
+        let (_, refresh, age) =
+            auth::create_session(&mut tx, &account, &state.keys.current_kid, Some("passkey"))
+                .await?;
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            auth::cookie_header(REFRESH_COOKIE, &refresh, age)?,
+        );
+    }
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, auth::cookie_header(FLOW_COOKIE, "", 0)?);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    tx.commit().await?;
+    Ok(response)
+}
+
+async fn remove(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Path(credential_id): Path<String>,
+    Json(_): Json<Value>,
+) -> ApiResult<StatusCode> {
+    auth::class_a(&state, &headers)?;
+    let (sid, account) = auth::current_session(&state, &headers).await?;
+    auth::require_reauth(&state, sid, false).await?;
+    let cred_id = URL_SAFE_NO_PAD
+        .decode(credential_id)
+        .map_err(|_| auth::bad("invalid_credential_id"))?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+        .bind(account.id)
+        .execute(&mut *tx)
+        .await?;
+    auth::lock_session(&mut tx, sid, account.id, true).await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM passkeys WHERE account_id=$1)
+        +(SELECT count(*) FROM oauth_identities WHERE account_id=$1)",
+    )
+    .bind(account.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if account.kind != "full" || count <= 1 {
+        return Err(auth::conflict("last_login_method"));
+    }
+    let deleted = sqlx::query("DELETE FROM passkeys WHERE cred_id=$1 AND account_id=$2")
+        .bind(cred_id)
+        .bind(account.id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if deleted == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registration_requires_resident_key_and_uv() {
+        let origin = Url::parse("https://accounts.danteb.com").unwrap();
+        let webauthn = WebauthnBuilder::new("accounts.danteb.com", &origin)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (options, _) = webauthn
+            .start_passkey_registration(Uuid::new_v4(), "tester", "tester", None)
+            .unwrap();
+        let mut options = serde_json::to_value(options).unwrap();
+        require_resident_options(&mut options).unwrap();
+        assert_eq!(
+            options.pointer("/publicKey/authenticatorSelection/residentKey"),
+            Some(&json!("required"))
+        );
+        assert_eq!(
+            options.pointer("/publicKey/authenticatorSelection/requireResidentKey"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            options.pointer("/publicKey/authenticatorSelection/userVerification"),
+            Some(&json!("required"))
+        );
+    }
+    #[test]
+    fn discoverable_login_has_no_account_selected_by_caller() {
+        let origin = Url::parse("https://accounts.danteb.com").unwrap();
+        let webauthn = WebauthnBuilder::new("accounts.danteb.com", &origin)
+            .unwrap()
+            .build()
+            .unwrap();
+        let (challenge, _) = webauthn.start_discoverable_authentication().unwrap();
+        let options = serde_json::to_value(challenge).unwrap();
+        assert_eq!(
+            options.pointer("/publicKey/userVerification"),
+            Some(&json!("required"))
+        );
+        assert!(
+            options
+                .pointer("/publicKey/allowCredentials")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        );
+    }
+}

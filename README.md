@@ -1,2 +1,268 @@
-# game-accounts
-Shared accounts, friends, ratings and matchmaking for danteb.com games: Rust/axum service, Rust crate and TS client
+# Shared game accounts
+
+Rust/axum accounts service, Postgres migrations, a game-server Rust client, pure
+ratings/calibration logic, and browser clients for danteb.com games. This repository
+does not deploy to the homeserver or change any game repository.
+
+## Packages
+
+| Consumer | Package | Version |
+|---|---|---|
+| Rust game servers | `game-accounts` | `0.1.0` |
+| Game calibration CLIs | `game-ratings` | `0.1.0` |
+| Browser code | `@danteb/accounts-client` | `0.1.0` |
+| Svelte | `@danteb/accounts-svelte` | `0.1.0` |
+| React | `@danteb/accounts-react` | `0.1.0` |
+
+Pin dependencies to the **full merged commit SHA**, not a moving branch. For Cargo:
+
+```toml
+game-accounts = { git = "https://github.com/dantebarbieri/game-accounts", rev = "<full-commit-sha>" }
+game-ratings = { git = "https://github.com/dantebarbieri/game-accounts", rev = "<full-commit-sha>" }
+```
+
+The browser packages are a pnpm workspace. Build with `pnpm install && pnpm build`;
+consume the built packages through the workspace, or `pnpm pack` each package for
+an immutable tarball. See each package's README for its API. Tokens stay in memory;
+game pages never read or send the refresh cookie.
+
+## Service configuration
+
+Run Postgres 17, then `cargo run -p accounts-server --bin accounts-server`.
+Migrations run at startup. The public and internal listeners are separate routers:
+the public router never exposes an internal write endpoint.
+
+| Variable | Requirement |
+|---|---|
+| `DATABASE_URL` | Required Postgres connection string. Use a secret in production. |
+| `ACCOUNTS_PUBLIC_URL` | HTTPS accounts origin; default `https://accounts.danteb.com`. No path or trailing slash. |
+| `ACCOUNTS_PUBLIC_BIND` | Default `0.0.0.0:8080`. |
+| `ACCOUNTS_INTERNAL_BIND` | Required **specific private-interface IP** and port, such as `172.30.239.2:8081`. Wildcard binding is refused. |
+| `ACCOUNTS_GAMES_FILE` | Required path to the game configuration JSON below. |
+| `ACCOUNTS_SIGNING_KEY_FILE` | Required Ed25519 PKCS#8 private PEM, mounted as a secret. |
+| `ACCOUNTS_SIGNING_KID` | Unique identifier for the signing key. |
+| `ACCOUNTS_NEXT_SIGNING_KEY_FILE` / `ACCOUNTS_NEXT_SIGNING_KID` | Optional next Ed25519 secret and unique key ID; configure both to prepublish a replacement. |
+| `ACCOUNTS_ROTATE_KEY_FILE` | Required persistent, high-entropy refresh-rotation HMAC secret. Do not regenerate on restart. |
+| `ACCOUNTS_VAPID_PRIVATE_KEY_FILE` | VAPID private key secret; enables Web Push delivery. |
+| `ACCOUNTS_VAPID_PUBLIC_KEY` | Corresponding base64url public key exposed to the accounts page. |
+| `ACCOUNTS_VAPID_SUBJECT` | VAPID contact URI; defaults to the accounts website. |
+| `ACCOUNTS_ENGINE_BUILD_<GAME>` | Deployed immutable engine SHA; required when importing a calibration for that game. |
+| `ACCOUNTS_RULES_VERSION_<GAME>` | Deployed rules version; required when importing a calibration. |
+| `RUST_LOG` | Optional tracing filter. Request bodies, cookies and tokens are not logged. |
+| `ACCOUNTS_TRUSTED_PROXIES` | Optional comma-separated exact proxy IPs (not CIDRs); only these peers may supply `X-Forwarded-For` for guest rate limiting. |
+
+Game configuration (credentials are random values of at least 256 bits):
+
+```json
+[
+  {
+    "id": "pandemic",
+    "display_name": "Pandemic",
+    "origin": "https://pandemic.danteb.com",
+    "credential_file": "/run/secrets/pandemic_accounts_credential"
+  },
+  {
+    "id": "stratego",
+    "display_name": "Stratego",
+    "origin": "https://stratego.danteb.com",
+    "credential_file": "/run/secrets/stratego_accounts_credential"
+  }
+]
+```
+
+Also configure `sorry` and `skyjo` with their actual public origins before enabling
+those games. Origins must be exact HTTPS origins; they determine frame audience
+and bearer-API CORS. Credentials are stored hashed in Postgres, and every internal
+operation is scoped to the credential's game. Never expose port 8081 through the
+reverse proxy. Mount the service on a dedicated internal network at its configured
+IP, and connect only game backends to that network.
+
+The reverse proxy terminates HTTPS for the accounts origin, forwards to port 8080,
+disables response buffering/caching for SSE, and must preserve `Origin`. Set
+`ACCOUNTS_TRUSTED_PROXIES` to its exact IP and have it append the actual client IP
+to `X-Forwarded-For`. Untrusted peers cannot override their socket IP; malformed
+trusted chains are rejected. Do not trust forwarded identity headers.
+`/admin` mutations require the application's
+owner check and recent passkey reauthentication; optional outer Authelia auth is
+not a substitute. Monitor `GET /v1/ready`.
+
+### OAuth and passkeys
+
+Register these exact production redirect/callback URLs with the providers:
+
+* Discord: `https://accounts.danteb.com/oauth/callback/discord`
+* GitHub: `https://accounts.danteb.com/oauth/callback/github`
+* Google: `https://accounts.danteb.com/oauth/callback/google`
+
+For another accounts origin, replace only the origin. A provider remains disabled
+when either its client ID or client secret is unset. Provider identities use only
+the provider's stable subject: no email, name or picture is imported, and accounts
+are never automatically merged. Google ID tokens are signature/issuer/audience/
+nonce checked; all callbacks use PKCE and one-use, browser-bound flows.
+
+Set `ACCOUNTS_OAUTH_DISCORD_CLIENT_ID` / `ACCOUNTS_OAUTH_DISCORD_CLIENT_SECRET`,
+`ACCOUNTS_OAUTH_GITHUB_CLIENT_ID` / `ACCOUNTS_OAUTH_GITHUB_CLIENT_SECRET`, and
+`ACCOUNTS_OAUTH_GOOGLE_CLIENT_ID` / `ACCOUNTS_OAUTH_GOOGLE_CLIENT_SECRET`.
+Each accepts a `_FILE` suffix to read a mounted secret instead.
+
+Signing-key state is durable in Postgres. Configure the next secret to publish
+its public key at least 24 hours before normal activation; the previous public
+key remains available for 15 minutes. An emergency rotation removes the
+compromised key immediately and revokes every session it ever signed. Removed
+keys cannot be restored by restarting with stale environment variables.
+
+Passkeys use the accounts host as RP ID, the exact accounts HTTPS origin,
+discoverable credentials and required user verification. Ceremonies run on the
+accounts pages, not game origins. Refresh cookies are host-only, Secure,
+HttpOnly and SameSite=Lax. All cookie JSON endpoints require the exact accounts
+Origin and JSON content type.
+
+### Browser setup
+
+Use the framework-neutral client with the accounts origin. Its hidden frame
+serializes cookie operations with accounts-origin Web Locks and validates both
+message origin and source. Chromium and Firefox share the frame coordinator across
+game origins. WebKit's partitioned iframe locks are **not assumed shared**: it fails
+closed before touching the cookie and uses a first-party popup opened by a user
+gesture. Browsers blocking iframe storage use the same fallback. Do not remove
+that fallback or replace exact `postMessage` target origins with `"*"`.
+
+Web Push opt-in happens on the accounts page. The accounts-origin service worker
+handles all games. Endpoint validation is repeated at subscribe and send, with a
+fixed push-host allowlist, public-address filtering, pinned DNS resolution, no
+proxies or redirects, a 10-second timeout, and bounded responses. Payloads contain
+only game, match and notification kind, encrypted with RFC 8291 and signed with
+VAPID. HTTP 404/410 and five consecutive failures remove the subscription.
+
+## Game-server integration
+
+The `game-accounts` crate verifies Ed25519 access tokens offline with issuer,
+audience, expiry, key ID and admission-denylist checks. A WebSocket's first message
+is `Hello` within five seconds; tokens do not belong in URLs. Start its health
+poller, events consumer and ledger delivery worker, and close affected sockets
+on revocation/suspension/key removal.
+
+Configure `ACCOUNTS_INTERNAL_URL`, `ACCOUNTS_PUBLIC_URL`, `ACCOUNTS_GAME_ID`,
+`ACCOUNTS_CREDENTIAL_FILE` and `STATE_DIR` in game servers. Persist the JWKS cache.
+A cold start without usable keys fails closed.
+
+Ledger calls borrow the game's transaction and return **Staged, not durable**.
+Commit the action and ledger item together before broadcasting. The delivery
+worker reads only committed rows, preserves open/outcome/terminal FIFO order,
+parks 422 responses, retries transport failures, and retains the ledger until its
+terminal acknowledgement. SQLite uses WAL and FULL synchronization; Postgres
+uses the caller's existing game database. Run just one delivery worker per store.
+
+Queue rooms must use acknowledged queued-open before gameplay starts. Unknown,
+expired or superseded request IDs cannot alter another reservation. Games that
+resume after a crash do not abandon their matches; a pending terminal result
+always replays the exact committed result.
+
+`penalties_allowed()` is true only in fresh `Up`. Startup, the first failed
+health poll and a stalled poller suppress penalties. Clock credit uses the union
+of outages, so overlapping server/accounts downtime is not counted twice.
+
+Internal match payloads have `pool`, `rules_version`, `source`, `variant`, `rated`,
+`request_id`, `room_code` and `seats:[{seat,account_id}]`. Bots use their bot account
+ID; repeated bot strategies may occupy several seats, but a human cannot.
+Explicit rated-vs-bot rooms use `source:"rated_bots"`. Results use:
+
+```json
+{
+  "payload": {
+    "placements": [{"seat": 0, "place": 1}, {"seat": 1, "place": 2}],
+    "ended_at": "2026-12-10T00:00:00Z",
+    "duration_secs": 120,
+    "moves": 12,
+    "extra": {}
+  }
+}
+```
+
+Pandemic results require `extra:{"difficulty":"<configured difficulty>","won":true}`.
+Missing fixed anchors make a result explicitly unrated (`missing_calibration`),
+not lost. Late and short results are stored; shortness affects eligibility only,
+and forfeits are exempt. Bot ratings never move in live updates. Historical
+recompute uses recorded fixed-anchor snapshots and preserves fixed rows.
+
+## Administration
+
+Run these inside the accounts container with its environment and secrets:
+
+```sh
+accounts-admin grant-owner <account-uuid>
+accounts-admin bots sync --manifest bots.json
+accounts-admin calibration import calibration.json
+accounts-admin recompute stratego:1v1
+accounts-admin void <match-uuid> "<reason>"
+accounts-admin sync-games
+accounts-admin rotate-keys <next-kid>
+accounts-admin rotate-keys <next-kid> --compromised <compromised-kid>
+```
+
+Bot manifests contain `{game,bots:[{strategy,version,name,description}]}`. Bots
+have no login, sessions, friendships, blocks, reports, invites or presence; these
+constraints are also enforced by Postgres. Retirement preserves their account
+and history. Calibration imports must pass their acceptance evidence and match
+the configured deployed engine/rules version. Game-specific simulation engines,
+bot manifests and deployment are later rollout phases.
+
+Names are ASCII, unique without regard to case, and rate-limited to one rename
+per 30 days; old names are held for 90 days. Avatars are ISO country flags or a
+curated emoji set, never uploaded/provider images. Ratings are public. Social
+lists are owner-only, and blocking removes friendship/invites and prevents
+pairing.
+
+Deleted accounts retain pseudonymous match references so opponents' ratings
+remain valid. Credentials and sessions are removed, profiles show "Deleted
+player", and data may remain in backups for up to 28 days. Backups and a restore
+rehearsal must be configured before production launch; this repository does not
+change the homeserver backup list.
+
+## Development and verification
+
+Requires Rust stable, OpenSSL development headers/pkg-config, Node 24, pnpm
+10.32.1 and Docker Compose. Windows can use Docker through WSL.
+
+```sh
+docker compose -f compose.dev.yml up -d --build
+docker compose -f compose.dev.yml exec -T fake-pandemic python /smoke.py
+docker compose -f compose.dev.yml down -v
+```
+
+The isolated dev stack has Postgres, the accounts service and two fake game
+backends. Public HTTP is localhost:58080; Postgres is localhost:55440. Dev HTTPS
+origins are used in Origin/cookie contracts; the smoke explicitly replays Secure
+cookies over its private local transport. It exercises guest -> fake OAuth
+upgrade -> ready check -> acknowledged open -> result -> public rating, plus
+idempotency and cross-game access isolation. Never enable `dev-fake` in a
+production build; it additionally requires `ACCOUNTS_DEV_FAKE=true` and a localhost
+accounts origin.
+
+CI runs formatting, strict Clippy, Rust unit/property/golden tests, real Postgres
+integration tests, SQLite forced-process-kill recovery, the three-engine headless
+browser matrix, package type/build checks, and the complete dev-stack smoke.
+The `game-ratings` crate pins `skillratings = "=0.29.3"`.
+
+For local Rust integration tests, provide `DATABASE_URL` for a disposable database
+whose user can create test databases, plus ephemeral signing and rotation key
+files and `ACCOUNTS_SIGNING_KID`. Set `ACCOUNTS_DEV_FAKE=true` for the local fake
+OAuth test. Postgres-specific ignored library tests are
+executed explicitly in CI, not silently counted as passing:
+
+```sh
+cargo test --workspace --all-features --locked
+cargo test -p accounts-server --all-features --lib -- --ignored
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+pnpm install --frozen-lockfile
+pnpm build && pnpm check && pnpm test
+pnpm --filter @danteb/accounts-client test:browser:install
+pnpm --filter @danteb/accounts-client test:browser
+```
+
+Real-provider consent, physical passkey devices, push-vendor delivery and actual
+Safari are not replaced by the fake-provider/headless tests. Validate their
+production registrations and devices before public launch. Correspondence seeks,
+challenges and game-owned clocks/resume are later phases; Phase 1 provides their
+shared health, ledger, turn and push foundations.
