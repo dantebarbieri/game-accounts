@@ -62,7 +62,7 @@
 //! Run one process/worker per game store. HTTP delivery is at least once, FIFO
 //! per match, with one-second exponential backoff capped at five minutes.
 //! A 422 parks that match (`Store::unpark` releases it); a 409 is logged and
-//! acknowledged. A ledger is retained until its terminal acknowledgement.
+//! acknowledged. A ledger is retained until its terminal acknowledgment.
 //! Tables use portable text JSON bodies rather than requiring game-specific SQL
 //! layouts. Game replay/compatibility checks, action filtering, quiescing,
 //! emitting initial current-turn snapshots, and broadcasting only after

@@ -18,7 +18,7 @@ const messages: Record<string, string> = {
   invalid_passkey: "We could not verify that passkey. Try again or choose another device.",
   not_a_guest: "This account is already saved. You can manage passkeys in settings.",
   first_party_required: "Open the first-party accounts window for safe session coordination in this browser.",
-  passkey_cancelled: "The passkey prompt was cancelled or timed out. Try again when you are ready.",
+  passkey_canceled: "The passkey prompt was canceled or timed out. Try again when you are ready.",
   claim_first: "Verify your old Skyjo password first.",
   passkey_unavailable: "Passkeys are unavailable in this browser.",
   unsafe_redirect: "We could not safely open sign-in. Return to account settings and try again.",
@@ -48,16 +48,18 @@ const messages: Record<string, string> = {
   invalid_flow: "This sign-in attempt has expired. Start again from the accounts page.",
   flow_expired: "This sign-in attempt has expired. Start again from the accounts page.",
   invalid_return_to: "Return to account settings and start sign-in again.",
-  provider_denied: "Sign-in was cancelled by the provider. Try again or use a passkey.",
+  provider_denied: "Sign-in was canceled by the provider. Try again or use a passkey.",
   notification_permission: "Notifications are blocked. Allow notifications for this site in your browser settings, then try again.",
   notification_unavailable: "Notifications are not available in this browser. Try an up-to-date browser that supports Web Push.",
 };
+
+const aliases: Record<string, string> = { passkey_cancelled: "passkey_canceled" };
 
 export class AccountsError extends Error {
   readonly code: string;
   constructor(code: string, message?: string, readonly status?: number) {
     const safeCode = /^[a-z][a-z0-9_]{0,79}$/.test(code) ? code : "unknown_error";
-    super(message ?? messages[safeCode] ?? `We could not complete that request (${safeCode}). Please try again.`);
+    super(message ?? messages[aliases[safeCode] ?? safeCode] ?? `We could not complete that request (${safeCode}). Please try again.`);
     this.name = "AccountsError";
     this.code = safeCode;
   }
@@ -65,8 +67,8 @@ export class AccountsError extends Error {
 
 export function accountErrorMessage(error: unknown): string {
   if (error instanceof AccountsError) return error.message;
-  if (error instanceof Error && error.name === "NotAllowedError") return messages.passkey_cancelled;
-  if (error instanceof Error && error.name === "AbortError") return messages.passkey_cancelled;
+  if (error instanceof Error && error.name === "NotAllowedError") return messages.passkey_canceled;
+  if (error instanceof Error && error.name === "AbortError") return messages.passkey_canceled;
   if (error instanceof Error && error.name === "InvalidStateError") return messages.credential_already_registered;
   if (error instanceof Error && ["NotSupportedError", "ConstraintError"].includes(error.name)) {
     return "This device cannot create the required passkey. Try another device or a nearby phone.";

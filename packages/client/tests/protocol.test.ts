@@ -33,11 +33,11 @@ describe("fetch SSE", () => {
     expect(events).toEqual([{ type: "message", id: "good", data: 1 }]);
   });
   it("cancels a blocked read on abort", async () => {
-    let cancelled = false;
-    const stream = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });
+    let canceled = false;
+    const stream = new ReadableStream<Uint8Array>({ cancel() { canceled = true; } });
     const abort = new AbortController();
     const read = (async () => { for await (const _ of readEvents(stream, abort.signal)) {} })();
     abort.abort(); await read;
-    expect(cancelled).toBe(true);
+    expect(canceled).toBe(true);
   });
 });

@@ -327,7 +327,7 @@ pub enum QueuedOpenError {
     Rejected(u16),
     #[error("join deadline passed; no-contest abandon is durable")]
     Deadline,
-    #[error("invalid open acknowledgement")]
+    #[error("invalid open acknowledgment")]
     InvalidResponse,
 }
 

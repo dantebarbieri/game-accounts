@@ -79,7 +79,7 @@ async function passkey(register) {
     options.allowCredentials?.forEach(value => { value.id = decode(value.id); });
   }
   const credential = await navigator.credentials[register ? "create" : "get"]({ publicKey: options });
-  if (!credential) throw new AccountsError("passkey_cancelled");
+  if (!credential) throw new AccountsError("passkey_canceled");
   await cookie(`/v1/auth/passkeys/${kind}/finish`, { id: start.id, credential: credentialJSON(credential), label: "Passkey" });
   token = undefined; invalidate();
   await loadAccount();

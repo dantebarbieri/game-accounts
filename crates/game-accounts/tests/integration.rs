@@ -1177,7 +1177,7 @@ async fn http_2xx_before_ack_commit_is_resent_after_reopen() {
             .status,
         200
     );
-    // Crash boundary: the 2xx was observed, but no acknowledgement was written.
+    // Crash boundary: the 2xx was observed, but no acknowledgment was written.
     store.pool().close().await;
     let store = Store::connect(&disk.url).await.unwrap();
     let second = client(store.clone(), fake.clone()).await;
