@@ -56,7 +56,7 @@ test("saved passkeys show editable nicknames and added and last-used dates", asy
   let label = "Passkey";
   await page.route(`${accounts}/v1/me`, route => route.fulfill({ json: { id: "guest-1", name: "Player", kind: "full", flag: null } }));
   await page.route(`${accounts}/v1/auth/methods/list`, route => route.fulfill({ json: { methods: [{
-    credential_id: "test-key", label, created_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-10T09:00:00Z"
+    id: "test-key", label, created_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-10T09:00:00Z"
   }] } }));
   await page.route(`${accounts}/v1/auth/passkeys/test-key`, route => {
     expect(route.request().method()).toBe("PATCH");
