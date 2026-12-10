@@ -1,0 +1,37 @@
+[package]
+name = "game-accounts"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline account admission and transactional game result delivery"
+
+[features]
+default = []
+dev-fake = ["dep:ed25519-dalek", "dep:rand"]
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "2", features = ["rand_core"], optional = true }
+futures-util = "0.3"
+jsonwebtoken = "9"
+rand = { version = "0.8", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "any", "sqlite", "postgres"] }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8", "pem"] }
+rand = "0.8"
+tokio = { version = "1", features = ["process", "io-util", "io-std", "net"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+required-features = ["dev-fake"]
