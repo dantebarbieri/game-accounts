@@ -1,0 +1,10 @@
+target
+target-linux
+node_modules
+**/node_modules
+.git
+.env
+**/*.pem
+**/*.key
+test-results
+playwright-report

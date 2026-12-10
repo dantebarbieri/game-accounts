@@ -1,0 +1,89 @@
+name: accounts-phase1-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: accounts
+      POSTGRES_USER: accounts
+      POSTGRES_PASSWORD: local-development-only
+    ports:
+      - "127.0.0.1:55440:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U accounts -d accounts"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - db
+  init:
+    image: alpine:latest
+    entrypoint: ["/bin/sh", "/dev-init.sh"]
+    volumes:
+      - ./dev/init.sh:/dev-init.sh:ro
+      - secrets:/secrets
+    networks:
+      - public
+  accounts:
+    build:
+      context: .
+      args:
+        FEATURES: dev-fake
+    depends_on:
+      postgres:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://accounts:local-development-only@postgres/accounts
+      ACCOUNTS_PUBLIC_URL: https://accounts.localhost
+      ACCOUNTS_PUBLIC_BIND: 0.0.0.0:8080
+      ACCOUNTS_INTERNAL_BIND: 172.30.239.2:8081
+      ACCOUNTS_GAMES_FILE: /secrets/games.json
+      ACCOUNTS_SIGNING_KEY_FILE: /secrets/signing.pem
+      ACCOUNTS_SIGNING_KID: dev-current
+      ACCOUNTS_ROTATE_KEY_FILE: /secrets/rotate.key
+      ACCOUNTS_DEV_FAKE: "true"
+    ports:
+      - "127.0.0.1:58080:8080"
+    volumes:
+      - secrets:/secrets:ro
+    networks:
+      db:
+      public:
+      internal:
+        ipv4_address: 172.30.239.2
+  fake-pandemic:
+    image: python:3.12-alpine
+    command: ["python", "/fake-game.py", "pandemic"]
+    volumes:
+      - ./dev/fake-game.py:/fake-game.py:ro
+      - ./dev/smoke.py:/smoke.py:ro
+      - secrets:/secrets:ro
+    depends_on:
+      - accounts
+    networks:
+      - internal
+  fake-stratego:
+    image: python:3.12-alpine
+    command: ["python", "/fake-game.py", "stratego"]
+    volumes:
+      - ./dev/fake-game.py:/fake-game.py:ro
+      - secrets:/secrets:ro
+    depends_on:
+      - accounts
+    networks:
+      - internal
+volumes:
+  pgdata:
+  secrets:
+networks:
+  public:
+  db:
+    internal: true
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.239.0/24

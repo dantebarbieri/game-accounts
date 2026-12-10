@@ -1,0 +1,69 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: accounts
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: accounts_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U accounts -d accounts_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://accounts:local-test-only@localhost:5432/accounts_test
+      ACCOUNTS_SIGNING_KID: ci-test
+      ACCOUNTS_DEV_FAKE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Generate ephemeral test secrets
+        run: |
+          openssl genpkey -algorithm Ed25519 -out "$RUNNER_TEMP/accounts-test.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/accounts-rotate.key"
+          echo "ACCOUNTS_SIGNING_KEY_FILE=$RUNNER_TEMP/accounts-test.pem" >> "$GITHUB_ENV"
+          echo "ACCOUNTS_ROTATE_KEY_FILE=$RUNNER_TEMP/accounts-rotate.key" >> "$GITHUB_ENV"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo test -p accounts-server --all-features --lib -- --ignored
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm --filter @danteb/accounts-client exec playwright install --with-deps chromium firefox webkit
+      - run: pnpm --filter @danteb/accounts-client test:browser
+  dev-stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f compose.dev.yml config --quiet
+      - run: docker compose -f compose.dev.yml up -d --build
+      - run: timeout 120 sh -c 'until curl --fail http://localhost:58080/v1/ready; do sleep 2; done'
+      - run: docker compose -f compose.dev.yml exec -T fake-pandemic python /smoke.py
+      - if: always()
+        run: docker compose -f compose.dev.yml logs --no-color && docker compose -f compose.dev.yml down -v
