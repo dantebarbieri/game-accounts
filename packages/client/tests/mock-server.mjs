@@ -19,11 +19,16 @@ for (const port of [4310, 4311, 4312, 4313]) {
     if (url.pathname === "/health") return json({ ok: true });
     if (url.pathname === "/reset") { guest = active = maxActive = calls = generation = sseConnections = 0; stale = url.searchParams.has("stale"); return json({ ok: true }); }
     if (url.pathname === "/metrics") return json({ guest, maxActive, calls, generation, sseConnections });
-    if (url.pathname === "/v1/config") return json({ games: origins });
+    if (url.pathname === "/v1/config") return json({ games: origins, providers: [], game_options: [
+      {id:"stratego",name:"Stratego"},{id:"skyjo",name:"Skyjo"},{id:"sorry",name:"Sorry!"},{id:"pandemic",name:"Pandemic"}
+    ] });
+    if (url.pathname === "/v1/me") return json({ id:"guest-1",name:"Guest-test",kind:"guest",flag:null,ratings:[] });
+    if (url.pathname === "/v1/auth/methods/list") return json({ methods:[] });
+    if (url.pathname.startsWith("/v1/profiles/")) return json({ id:"player-1",name:"Player",kind:"full",flag:"US",ratings:[{pool:"stratego:1v1",rating:1540,provisional:true}] });
     if (url.pathname.startsWith("/v1/session/")) {
       let raw = ""; for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
-      if (req.headers.origin !== accounts || req.headers["content-type"] !== "application/json") return json({ error: "csrf" }, 403);
+      if (![accounts, "http://localhost:4310"].includes(req.headers.origin) || req.headers["content-type"] !== "application/json") return json({ error: "csrf" }, 403);
       active++; calls++; maxActive = Math.max(active, maxActive);
       await new Promise(resolve => setTimeout(resolve, 75));
       if (stale) { stale = false; active--; return json({ error: "stale_refresh" }, 409); }
@@ -50,12 +55,12 @@ for (const port of [4310, 4311, 4312, 4313]) {
       return res.end(`<!doctype html><body><iframe id="frame" src="${accounts}/frame"></iframe><script>window.messages=[];window.addEventListener("message",e=>messages.push({origin:e.origin,data:e.data}));window.ask=(id,scope="game",extra={})=>document.querySelector("iframe").contentWindow.postMessage({protocol:"danteb.accounts.v1",type:"token",id,scope,...extra},"${accounts}");</script></body>`);
     }
     let file;
-    if (url.pathname === "/claim/skyjo") file = new URL("index.html", staticDir);
+    if (["/claim/skyjo", "/settings", "/login"].includes(url.pathname) || url.pathname.startsWith("/profiles/")) file = new URL("index.html", staticDir);
     if (url.pathname === "/frame") file = new URL("frame.html", staticDir);
     if (url.pathname.startsWith("/static/") && /^\/static\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(8), staticDir);
     if (url.pathname.startsWith("/dist/") && /^\/dist\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(6), distDir);
     if (file) {
-      try { res.setHeader("Content-Type", file.pathname.endsWith(".js") ? "text/javascript" : "text/html"); return res.end(await readFile(fileURLToPath(file))); }
+      try { res.setHeader("Content-Type", file.pathname.endsWith(".js") ? "text/javascript" : file.pathname.endsWith(".css") ? "text/css" : "text/html"); return res.end(await readFile(fileURLToPath(file))); }
       catch { res.writeHead(404); return res.end(); }
     }
     res.writeHead(404); res.end();

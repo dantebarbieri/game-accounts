@@ -403,6 +403,139 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[sqlx::test(migrations = "./migrations")]
+    async fn passkeys_only_guest_upgrade_and_cookie_free_device_login(db: sqlx::PgPool) {
+        use http_body_util::BodyExt;
+        use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+        async fn read(response: Response) -> (String, Value) {
+            let cookies = response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .map(|value| value.to_str().unwrap().split(';').next().unwrap())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (cookies, serde_json::from_slice(&bytes).unwrap())
+        }
+        fn headers(state: &AuthState, cookies: &str) -> HeaderMap {
+            HeaderMap::from_iter([
+                (header::ORIGIN, state.public_origin.parse().unwrap()),
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                ),
+                (header::COOKIE, cookies.parse().unwrap()),
+            ])
+        }
+        let state = auth::tests::state(db);
+        assert!(state.oauth.is_empty());
+        state.initialize_keys().await.unwrap();
+        let mut tx = state.db.begin().await.unwrap();
+        let guest = auth::create_guest(&mut tx).await.unwrap();
+        let (sid, refresh, _) = auth::create_session(&mut tx, &guest, "current", None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let cookie = format!("{}={refresh}", auth::REFRESH_COOKIE);
+        let response = register_start(
+            State(state.clone()),
+            headers(&state, &cookie),
+            Json(Start {
+                op: "upgrade".into(),
+                return_to: state.public_origin.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (binding, start) = read(response).await;
+        assert_eq!(
+            start["publicKey"]["authenticatorSelection"]["residentKey"],
+            "required"
+        );
+        assert_eq!(
+            start["publicKey"]["authenticatorSelection"]["userVerification"],
+            "required"
+        );
+        let mut options = json!({"publicKey":start["publicKey"]});
+        // The UV-capable software token has no resident storage. Only the test
+        // driver relaxes storage selection, then supplies the resident handle.
+        options["publicKey"]["authenticatorSelection"]["residentKey"] = json!("discouraged");
+        options["publicKey"]["authenticatorSelection"]["requireResidentKey"] = json!(false);
+        let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+        let credential = authenticator
+            .do_registration(
+                Url::parse(&state.public_origin).unwrap(),
+                serde_json::from_value(options).unwrap(),
+            )
+            .unwrap();
+        let credential = serde_json::to_value(credential).unwrap();
+        let response = register_finish(
+            State(state.clone()),
+            headers(&state, &format!("{cookie}; {binding}")),
+            Json(Finish {
+                id: serde_json::from_value(start["id"].clone()).unwrap(),
+                credential: credential.clone(),
+                label: Some("My passkey".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, upgraded) = read(response).await;
+        assert_eq!(upgraded["account"]["id"], json!(guest.id));
+        assert_eq!(upgraded["account"]["kind"], "full");
+        let revoked: bool =
+            sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1")
+                .bind(sid)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert!(revoked);
+        // A different device/session has none of the guest's cookies.
+        let response = authenticate_start(
+            State(state.clone()),
+            headers(&state, ""),
+            Json(Start {
+                op: "login".into(),
+                return_to: state.public_origin.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (binding, start) = read(response).await;
+        assert!(
+            start["publicKey"]
+                .get("allowCredentials")
+                .is_none_or(|value| value.as_array().unwrap().is_empty())
+        );
+        let mut options = json!({"publicKey":start["publicKey"]});
+        options["publicKey"]["allowCredentials"] =
+            json!([{"id":credential["id"],"type":"public-key"}]);
+        let assertion = authenticator
+            .do_authentication(
+                Url::parse(&state.public_origin).unwrap(),
+                serde_json::from_value(options).unwrap(),
+            )
+            .unwrap();
+        let mut assertion = serde_json::to_value(assertion).unwrap();
+        assertion["response"]["userHandle"] = json!(URL_SAFE_NO_PAD.encode(guest.id.as_bytes()));
+        let response = authenticate_finish(
+            State(state.clone()),
+            headers(&state, &binding),
+            Json(Finish {
+                id: serde_json::from_value(start["id"].clone()).unwrap(),
+                credential: assertion,
+                label: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let (cookies, signed_in) = read(response).await;
+        assert!(cookies.contains(auth::REFRESH_COOKIE));
+        assert_eq!(signed_in["account"]["id"], json!(guest.id));
+        assert_eq!(signed_in["account"]["kind"], "full");
+    }
+
     #[test]
     fn registration_requires_resident_key_and_uv() {
         let origin = Url::parse("https://accounts.danteb.com").unwrap();

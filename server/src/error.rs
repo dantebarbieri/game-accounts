@@ -30,7 +30,11 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error": self.1}))).into_response()
+        let mut body = json!({"error": self.1});
+        if self.1 == "invalid_name" || self.1 == "invalid_flag" {
+            body["field"] = json!(self.1.trim_start_matches("invalid_"));
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 

@@ -2,6 +2,19 @@ const protocol = "danteb.accounts.v1";
 const embedded = window.parent !== window;
 const peer = embedded ? window.parent : window.opener;
 const connected = () => peer && (embedded ? window.parent === peer : window.opener === peer);
+const popup = !embedded && new URLSearchParams(location.search).get("popup") === "1";
+let handedOff = false;
+const status = document.getElementById("status");
+const timeout = popup ? setTimeout(() => {
+  status.textContent = "We could not finish connecting to your game. Close this window and select Reconnect accounts in the game to try again. No sign-in window opens automatically.";
+  document.getElementById("close-window").hidden = false;
+}, 25_000) : undefined;
+document.getElementById("close-window").addEventListener("click", () => window.close());
+if (popup && !peer) {
+  clearTimeout(timeout);
+  status.textContent = "This helper needs to be opened by a game. You can close it and return to the game, or open account settings below.";
+  document.getElementById("close-window").hidden = false;
+}
 // WebKit partitions Web Locks by top-level origin, including same-site sibling games.
 const webkit = /AppleWebKit/i.test(navigator.userAgent) && !/(Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent);
 let boundOrigin, game, config, initialized, lastAccount, channels = new Map(), cache = new Map();
@@ -90,6 +103,14 @@ async function tokenFor(data) {
   });
 }
 window.addEventListener("message", async event => {
+  if (popup && connected() && event.source === peer && event.origin === boundOrigin &&
+      event.data?.protocol === protocol && event.data.type === "handoff_complete" && handedOff) {
+    clearTimeout(timeout);
+    status.textContent = "Connected. Returning to your game...";
+    window.close();
+    document.getElementById("close-window").hidden = false;
+    return;
+  }
   if (!connected() || event.source !== peer || !event.data || event.data.protocol !== protocol ||
       typeof event.data.id !== "string" || event.data.id.length > 100 ||
       !["token", "logout"].includes(event.data.type)) return;
@@ -116,5 +137,11 @@ window.addEventListener("message", async event => {
   const reply = await request;
   if (!connected()) return;
   peer.postMessage(reply, origin);
-  if (reply.type === "token") document.getElementById("status").textContent = "Connected. Keep this window open and return to your game.";
+  if (reply.type === "token") {
+    handedOff = true;
+    status.textContent = "Connected securely. Finishing the handoff to your game...";
+  } else {
+    status.textContent = "Unable to connect. Close this window and select Reconnect accounts in your game to try again.";
+    document.getElementById("close-window").hidden = false;
+  }
 });

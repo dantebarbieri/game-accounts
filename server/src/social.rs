@@ -125,8 +125,16 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
 #[derive(Deserialize)]
 pub struct UpdateProfile {
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "profile_flag")]
     pub flag: Option<String>,
     pub appear_offline: Option<bool>,
+}
+fn profile_flag<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Some(
+        Option::<String>::deserialize(deserializer)?.unwrap_or_default(),
+    ))
 }
 pub async fn update_me(
     State(state): State<AppState>,
@@ -135,25 +143,42 @@ pub async fn update_me(
 ) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
     human(&state, id).await?;
-    if body.name.as_ref().is_some_and(|n| !valid_name(n))
-        || body.flag.as_ref().is_some_and(|f| !valid_symbol(f))
+    if body.name.as_ref().is_some_and(|n| !valid_name(n)) {
+        return Err(ApiError::bad("invalid_name"));
+    }
+    if body
+        .flag
+        .as_ref()
+        .is_some_and(|f| !f.is_empty() && !valid_symbol(f))
     {
-        return Err(ApiError::bad("invalid_profile"));
+        return Err(ApiError::bad("invalid_flag"));
     }
     let mut tx = state.db.begin().await?;
     let row = sqlx::query("SELECT name::text,name_changed_at FROM accounts WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-    if let Some(name) = &body.name {
+    if let Some(name) = &body.name
+        && name != &row.get::<String, _>("name")
+    {
         let last: Option<chrono::DateTime<Utc>> = row.get("name_changed_at");
         if last.is_some_and(|at| Utc::now() - at < Duration::days(30)) {
             return Err(ApiError::conflict("rename_cooldown"));
         }
-        let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM held_names WHERE name=$1 AND account_id<>$2 AND until_at>now())")
+        let held:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM held_names WHERE name=$1::citext AND account_id<>$2 AND until_at>now())")
             .bind(name).bind(id).fetch_one(&mut *tx).await?;
         if held {
             return Err(ApiError::conflict("name_reserved"));
+        }
+        let legacy: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM accounts a JOIN skyjo_legacy_users l ON l.account_id=a.id WHERE a.name=$1::citext AND a.id<>$2 AND a.kind='legacy_unclaimed')",
+        )
+        .bind(name)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if legacy {
+            return Err(ApiError::conflict("name_reserved_skyjo"));
         }
         sqlx::query("INSERT INTO held_names(name,account_id,until_at) VALUES($1,$2,now()+interval '90 days') ON CONFLICT(name) DO UPDATE SET until_at=excluded.until_at")
             .bind(row.get::<String,_>("name")).bind(id).execute(&mut *tx).await?;
@@ -172,7 +197,7 @@ pub async fn update_me(
         }
     }
     if let Some(flag) = &body.flag {
-        sqlx::query("UPDATE accounts SET flag=$2 WHERE id=$1")
+        sqlx::query("UPDATE accounts SET flag=NULLIF($2,'') WHERE id=$1")
             .bind(id)
             .bind(flag)
             .execute(&mut *tx)

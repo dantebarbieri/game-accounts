@@ -2,6 +2,8 @@ import { PROTOCOL, isTokenResponse, trustedReply, type Account, type Scope, type
 import { readEvents, type ServerEvent } from "./sse.js";
 export { readEvents, PROTOCOL, trustedReply };
 export { formatAccountSymbol } from "./symbol.js";
+export { registerAccountHeader } from "./header.js";
+export type { AccountHeaderElement } from "./header.js";
 export type { Account, Scope, TokenResponse, ServerEvent };
 
 export interface ActiveGame {
@@ -30,12 +32,15 @@ export class AccountsClient {
   private options: AccountsOptions;
   private frame?: HTMLIFrameElement;
   private popup: Window | null = null;
+  private firstPartyRequired = false;
+  private popupCompletion?: Promise<void>;
   private frameLoaded?: Promise<void>;
   private pending = new Map<string, Pending>();
   private tokens = new Map<Scope, TokenResponse>();
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(event: ServerEvent) => void>();
   private controller?: AbortController;
+  private eventsStarted = false;
   private channel?: BroadcastChannel;
   private refreshTimers = new Map<Scope, ReturnType<typeof setTimeout>>();
   private inFlight = new Map<Scope, Promise<string>>();
@@ -74,6 +79,11 @@ export class AccountsClient {
   };
   private onFocus = () => {
     if (!this.controller || !this.snapshot.account) return;
+    if (this.popup && !this.popup.closed) return;
+    if (this.firstPartyRequired) {
+      void this.getToken("accounts").then(() => this.resync()).catch(error => this.update({ status: "unavailable", error: error.message }));
+      return;
+    }
     this.invalidateTokens();
     void this.getToken("accounts", true).then(() => this.resync()).catch(() => {});
   };
@@ -126,10 +136,11 @@ export class AccountsClient {
     clearTimeout(this.refreshTimers.get(scope));
     this.refreshTimers.set(scope, setTimeout(() => { void this.getToken(scope, true).catch(error => this.update({ status: "unavailable", error: error.message })); }, Math.max(1000, result.expires_at * 1000 - Date.now() - 120_000)));
   }
-  private async request(type: "token" | "logout", scope: Scope, force = false): Promise<TokenResponse> {
+  private async request(type: "token" | "logout", scope: Scope, force = false, target?: Window): Promise<TokenResponse> {
     this.mount();
-    if (!this.popup || this.popup.closed) await this.frameLoaded;
-    const source = this.popup && !this.popup.closed ? this.popup : this.frame!.contentWindow;
+    if (!target && this.firstPartyRequired && (!this.popup || this.popup.closed)) throw new Error("Reconnect accounts using the account header button; your browser requires a first-party window.");
+    if (!target && (!this.popup || this.popup.closed)) await this.frameLoaded;
+    const source = target ?? (this.popup && !this.popup.closed ? this.popup : this.frame!.contentWindow);
     if (!source) throw new Error("Accounts window unavailable");
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
@@ -145,16 +156,37 @@ export class AccountsClient {
     });
   }
   /** Call directly from a click handler; browsers block unsolicited popup windows. */
-  openPopup(): Window | null {
+  openPopup(action: "token" | "logout" = "token"): Window | null {
+    if (navigator.userActivation && !navigator.userActivation.isActive) {
+      this.update({ status: "unavailable", error: "Select Reconnect accounts to open the secure account window." });
+      return null;
+    }
     this.mount();
     this.popup = window.open(`${this.origin}/frame?popup=1`, "danteb-accounts-session", "popup,width=460,height=680");
     if (this.popup) {
       const handle = this.popup;
-      const timer = setInterval(() => {
-        if (handle.closed) { clearInterval(timer); return; }
-        void this.getToken("accounts", true).then(() => { clearInterval(timer); return this.resync(); }).catch(() => {});
-      }, 1000);
-      setTimeout(() => clearInterval(timer), this.options.timeoutMs ?? 20_000);
+      this.firstPartyRequired = true;
+      this.invalidateTokens();
+      this.update({ status: "connecting", error: undefined });
+      this.popupCompletion = this.request(action, "accounts", true, handle).then(async accounts => {
+        const game = await this.request("token", "game", true, handle);
+        if (this.popup !== handle || handle.closed) throw new Error("The accounts window closed before connecting. Select Reconnect accounts to try again.");
+        if (accounts.account.id !== game.account.id) throw new Error("Your account changed while connecting. Reconnect accounts to try again.");
+        this.acceptToken("accounts", accounts);
+        this.acceptToken("game", game);
+        await this.resync();
+        if (this.controller && this.options.events !== false) this.startEvents(this.controller.signal);
+        handle.postMessage({ protocol: PROTOCOL, type: "handoff_complete" }, this.origin);
+        // The frame also closes on the acknowledgement. Closing from the
+        // retained opener covers browsers that delay the final message.
+        setTimeout(() => { handle.close(); if (this.popup === handle) this.popup = null; }, 100);
+      }).catch(error => {
+        if (this.popup === handle) this.update({ status: "unavailable", error: error.message });
+        throw error;
+      });
+      void this.popupCompletion.catch(() => {});
+    } else {
+      this.update({ status: "unavailable", error: "The account window was blocked. Allow popups for this game, then select Reconnect accounts." });
     }
     return this.popup;
   }
@@ -163,6 +195,11 @@ export class AccountsClient {
   }
   settingsUrl(): string { return `${this.origin}/settings`; }
   async logout(): Promise<void> {
+    if (this.firstPartyRequired && (!this.popup || this.popup.closed)) {
+      if (!this.openPopup("logout")) throw new Error(this.snapshot.error ?? "Select Sign out to open the secure account window.");
+      await this.popupCompletion;
+      return;
+    }
     this.invalidateTokens();
     this.acceptToken("accounts", await this.request("logout", "accounts"));
     await this.resync();
@@ -189,6 +226,8 @@ export class AccountsClient {
     if (generation === this.generation) this.update({ games: active, matchmaking, status: "ready", error: undefined });
   }
   private startEvents(signal: AbortSignal) {
+    if (this.eventsStarted) return;
+    this.eventsStarted = true;
     this.channel = typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel(`accounts-events:${this.origin}`);
     this.channel?.addEventListener("message", event => {
       if (event.data?.type === "event") this.dispatch(event.data.event, false);
@@ -234,6 +273,7 @@ export class AccountsClient {
   }
   destroy(): void {
     this.controller?.abort(); this.controller = undefined;
+    this.eventsStarted = false;
     for (const timer of this.refreshTimers.values()) clearTimeout(timer);
     this.refreshTimers.clear(); this.channel?.close();
     window.removeEventListener("message", this.onMessage);
