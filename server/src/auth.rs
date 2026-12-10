@@ -415,6 +415,7 @@ pub fn router(state: AuthState) -> Router {
         )
         .merge(crate::oauth::router())
         .merge(crate::passkeys::router())
+        .merge(crate::legacy::router())
         .with_state(state)
 }
 

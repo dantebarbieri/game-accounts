@@ -1,6 +1,38 @@
 import { expect, test } from "@playwright/test";
 const accounts = "https://accounts.danteb.test";
 const backend = "http://localhost:4310";
+test("legacy claim clears passwords and gates fresh OAuth attachment on successful proof", async ({ page }) => {
+  let attempts = 0;
+  await page.route(`${accounts}/v1/auth/claim/skyjo`, async route => {
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({ username: "LegacyAlice", return_to: accounts });
+    expect(route.request().headers().origin).toBe(accounts);
+    attempts++;
+    await route.fulfill({ status: attempts === 1 ? 401 : 200, json: attempts === 1 ? { error: "legacy_claim_denied" } : { ok: true, expires_in: 600 } });
+  });
+  await page.route(`${accounts}/v1/auth/flows`, async route => {
+    expect(route.request().postDataJSON()).toEqual({ op: "claim", provider: "github", return_to: accounts });
+    await route.fulfill({ json: { id: "claim-flow", url: `${accounts}/claim-complete` } });
+  });
+  await page.route(`${accounts}/claim-complete`, route => route.fulfill({ body: "Credential attachment started" }));
+  await page.goto(`${accounts}/claim/skyjo`);
+  const provider = page.getByRole("button", { name: "Claim with GitHub", exact: true });
+  await expect(page.getByRole("heading", { name: "Claim your Skyjo account" })).toBeVisible();
+  await expect(provider).toBeDisabled();
+  await page.locator('#claim input[name="username"]').fill("LegacyAlice");
+  const password = page.locator('#claim input[name="password"]');
+  await password.fill("wrong-password");
+  await page.getByRole("button", { name: "Verify old password" }).click();
+  await expect(page.getByRole("status")).toHaveText("legacy_claim_denied");
+  await expect(password).toHaveValue("");
+  await expect(provider).toBeDisabled();
+  await password.fill("old-password");
+  await page.getByRole("button", { name: "Verify old password" }).click();
+  await expect(provider).toBeEnabled();
+  await expect(password).toHaveValue("");
+  await provider.click();
+  await expect(page).toHaveURL(`${accounts}/claim-complete`);
+});
 test.beforeEach(async ({ context, request }) => {
   await request.get(`${backend}/reset`);
   // Keep real HTTPS sibling origins in the browser while serving all I/O from a local mock.

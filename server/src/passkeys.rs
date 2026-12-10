@@ -82,7 +82,7 @@ async fn register_start(
     Json(body): Json<Start>,
 ) -> ApiResult<Response> {
     auth::class_a(&state, &headers)?;
-    if !matches!(body.op.as_str(), "signup" | "upgrade" | "link") {
+    if !matches!(body.op.as_str(), "signup" | "upgrade" | "link" | "claim") {
         return Err(auth::bad("invalid_operation"));
     }
     let (flow, binding) = oauth::new_flow(
@@ -171,6 +171,9 @@ async fn register_finish(
         .map_err(|_| failed())?;
     crate::keys::lock(&mut tx).await?;
     let user_id = registration.user_id;
+    if flow.op == "claim" && crate::legacy::complete_claim(&mut tx, &flow).await? != user_id {
+        return Err(auth::unauthorized());
+    }
     if flow.op == "signup" {
         sqlx::query("INSERT INTO accounts(id,name,kind) VALUES($1,$2,'full')")
             .bind(user_id)
@@ -192,7 +195,7 @@ async fn register_finish(
     }
     if (flow.op == "upgrade" && account.kind != "guest")
         || (flow.op == "link" && account.kind != "full")
-        || !matches!(flow.op.as_str(), "signup" | "link" | "upgrade")
+        || !matches!(flow.op.as_str(), "signup" | "link" | "upgrade" | "claim")
     {
         return Err(auth::unauthorized());
     }
@@ -220,7 +223,9 @@ async fn register_finish(
     let mut response =
         Json(json!({"ok":true,"return_to":flow.return_to,"account":account})).into_response();
     if flow.op != "link" {
-        if let Ok((old_sid, _)) = auth::current_session(&state, &headers).await {
+        if flow.op == "claim" {
+            crate::legacy::revoke_previous_session(&mut tx, &headers).await?;
+        } else if let Ok((old_sid, _)) = auth::current_session(&state, &headers).await {
             auth::revoke(&mut tx, old_sid).await?;
         }
         let (_, refresh, age) =

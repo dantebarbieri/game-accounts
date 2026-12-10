@@ -10,6 +10,7 @@ dev-fake = []
 
 [dependencies]
 anyhow = "1"
+argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -41,3 +42,4 @@ game-ratings = { path = "../crates/ratings" }
 
 [dev-dependencies]
 http-body-util = "0.1"
+webauthn-authenticator-rs = { version = "0.5", default-features = false, features = ["softpasskey"] }

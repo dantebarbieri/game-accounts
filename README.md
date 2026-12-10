@@ -219,6 +219,93 @@ player", and data may remain in backups for up to 28 days. Backups and a restore
 rehearsal must be configured before production launch; this repository does not
 change the homeserver backup list.
 
+## Skyjo legacy accounts
+
+The additive accounts migration `0003_skyjo_legacy.sql` supports Skyjo migration
+007's `legacy_account_map`. **Verify a restore into a scratch database before
+importing real users.** The CLI requires `--restore-verified` as an explicit
+acknowledgment of this gate. This repository does not run the production import,
+modify Skyjo's database, move Skyjo roles, or backfill game history.
+
+Use a read-only Skyjo database credential, supplied through an environment
+variable rather than a command-line URL:
+
+```sh
+# DATABASE_URL points to accounts; SKYJO_DATABASE_URL points to the source.
+accounts-admin legacy import-skyjo --database-url-env SKYJO_DATABASE_URL --restore-verified
+# Alternatively, read a protected JSON export:
+accounts-admin legacy import-skyjo --file /run/secrets/skyjo-users.json --restore-verified
+```
+
+The source query is `SELECT id,username,password_hash FROM public.users ORDER BY id`,
+inside a read-only transaction. The export is a JSON array with exactly those
+three fields (UUID `id`, exact case-sensitive `username`, Argon2 PHC
+`password_hash`). For example, generate it with a read-only `psql` session using
+`SELECT coalesce(json_agg(u),'[]') FROM (SELECT id,username,password_hash FROM public.users ORDER BY id) u`.
+Treat the export as a password-secret backup: protect it, never commit it, and
+remove it securely after import. Only Argon2 hashes supported by Skyjo's
+`argon2 = 0.5` implementation are accepted, with bounded cost parameters
+(memory at most 64 MiB, iterations at most 10, parallelism at most 8).
+
+Import creates `legacy_unclaimed` accounts without sessions or login methods.
+Valid available names are retained; case-insensitive collisions, reserved names
+and invalid old names get `skyjo-<n>` placeholders and require a new name at
+claim. The exact old username is preserved for password lookup. The entire batch
+is transactional. Retrying preserves every existing UUID mapping and never
+restores a claimed or purged hash; changed usernames for an imported UUID are
+rejected. CLI output contains counts, never hashes.
+
+Skyjo fetches mappings from its backend using its normal per-game credential:
+
+```http
+GET /internal/v1/legacy/skyjo/map?limit=500
+Authorization: Bearer <skyjo-game-credential>
+```
+
+The response is
+`{"mappings":[{"legacy_user_id":"<uuid>","account_id":"<uuid>"}],"next_cursor":"<uuid-or-null>"}`.
+Send the returned UUID as `after` until `next_cursor` is null (JSON null, not the
+string `"null"`). Limits are 1–1000; default 500. Only the `skyjo` credential can
+read this internal-only endpoint; it never exposes hashes or usernames. After a
+completed import, Skyjo should insert these immutable pairs into
+`legacy_account_map`, verify any existing pairs agree, then perform its own
+transactional seat/stat/role backfill. Restart the scan from the beginning after
+any additional import; UUID cursors are not a change feed.
+
+Users visit `https://accounts.danteb.com/claim/skyjo` and:
+
+1. POST exact old username/password and optional replacement `name` to
+   `/v1/auth/claim/skyjo`, with optional `return_to` set to an exact configured
+   game origin or the accounts origin. This is a cookie/class-A JSON endpoint:
+   exact accounts `Origin`, JSON content type, no CORS.
+2. The password proof sets a Secure, HttpOnly, host-only browser-flow cookie,
+   valid for 10 minutes. It grants no session or API access. Exchange it once
+   using `op:"claim"` at `/v1/auth/flows` (OAuth) or
+   `/v1/auth/passkeys/register/start`, preserving the same `return_to`.
+3. Finish the normal OAuth/passkey ceremony with the flow cookie. Only a
+   **new** credential can attach; a credential belonging to any existing
+   account cannot be moved or merged. Claim, credential attachment, hash
+   erasure, flow consumption and login commit atomically. The previous guest
+   session is revoked, but its account/history is not merged.
+
+Wrong/unknown/claimed/expired credentials return `legacy_claim_denied` (401).
+`legacy_rename_required` (400) asks for a valid available replacement name.
+Attempt limits are persisted: five per exact username per fixed 15-minute window
+and 20 per IP per fixed hour; 429 means throttled. Ten failed passwords lock that
+legacy user for one hour. IP and username rate-limit identities are keyed hashes;
+the existing exact trusted-proxy configuration applies. Argon2 work is bounded
+and runs off the async executor.
+
+The 90-day claim window starts with the first nonempty import and is not extended
+by retries or later batches. Expired claims fail immediately, including pending
+ceremonies; remaining copied hashes are purged at startup and within one minute
+of closure while the service runs. `accounts-admin legacy purge-skyjo` runs this
+expiry-only purge manually. Claimed hashes are erased in the claim transaction.
+Unclaimed accounts and immutable mappings remain. Skyjo's original
+`users.password_hash` is deliberately untouched for its separate 30-day rollback
+window; its eventual removal belongs to Skyjo's cutover migration. Hashes may
+remain in backups for up to 28 days after their respective removal.
+
 ## Development and verification
 
 Requires Rust stable, OpenSSL development headers/pkg-config, Node 24, pnpm

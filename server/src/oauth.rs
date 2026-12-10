@@ -51,6 +51,8 @@ pub struct Flow {
     pub ceremony: Option<Value>,
     pub expires_at: DateTime<Utc>,
     pub consumed_at: Option<DateTime<Utc>>,
+    pub legacy_user_id: Option<Uuid>,
+    pub claim_name: Option<String>,
 }
 
 pub fn router() -> Router<AuthState> {
@@ -109,6 +111,9 @@ pub async fn new_flow(
     return_to: &str,
 ) -> ApiResult<(Flow, String)> {
     validate_return_to(state, return_to)?;
+    if op == "claim" {
+        return crate::legacy::continue_claim(state, headers, provider, return_to).await;
+    }
     let (session_id, account_id) = match op {
         "login" | "signup" => (None, None),
         "upgrade" | "link" | "reauth" => {
@@ -140,6 +145,8 @@ pub async fn new_flow(
         ceremony: None,
         expires_at: Utc::now() + Duration::minutes(10),
         consumed_at: None,
+        legacy_user_id: None,
+        claim_name: None,
     };
     sqlx::query(
         "INSERT INTO auth_flows(id,op,account_id,session_id,browser_binding_hash,pkce_verifier,
@@ -168,7 +175,7 @@ pub async fn lock_flow(
 ) -> ApiResult<Flow> {
     let flow = sqlx::query_as::<_, Flow>(
         "SELECT id,op,account_id,session_id,browser_binding_hash,
-        pkce_verifier,oidc_nonce,return_to,provider,ceremony,expires_at,consumed_at
+        pkce_verifier,oidc_nonce,return_to,provider,ceremony,expires_at,consumed_at,legacy_user_id,claim_name
         FROM auth_flows WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
@@ -376,7 +383,9 @@ async fn finish_identity(
         sqlx::query("UPDATE sessions SET reauth_at=now(),reauth_method=$2 WHERE id=$1 AND revoked_at IS NULL")
             .bind(sid).bind(provider).execute(&mut **tx).await?;
     } else {
-        if let Ok((old_sid, _)) = auth::current_session(state, headers).await {
+        if flow.op == "claim" {
+            crate::legacy::revoke_previous_session(tx, headers).await?;
+        } else if let Ok((old_sid, _)) = auth::current_session(state, headers).await {
             auth::revoke(tx, old_sid).await?;
         }
         let (_, refresh, age) =
@@ -558,6 +567,12 @@ async fn attach_identity(
                 .await?;
             id
         }
+        "claim" => {
+            if existing.is_some() {
+                return Err(auth::conflict("login_already_registered"));
+            }
+            crate::legacy::complete_claim(tx, flow).await?
+        }
         "upgrade" | "link" => {
             let id = flow.account_id.ok_or_else(auth::unauthorized)?;
             if existing.is_some_and(|other| other != id) {
@@ -583,7 +598,7 @@ async fn attach_identity(
     {
         return Err(auth::unauthorized());
     }
-    if matches!(flow.op.as_str(), "signup" | "link" | "upgrade") {
+    if matches!(flow.op.as_str(), "signup" | "link" | "upgrade" | "claim") {
         let result = sqlx::query(
             "INSERT INTO oauth_identities(provider,subject,account_id) VALUES($1,$2,$3)
             ON CONFLICT(provider,subject) DO NOTHING",
