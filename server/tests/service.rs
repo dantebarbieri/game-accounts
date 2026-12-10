@@ -106,6 +106,185 @@ async fn call(
 fn open_body(accounts: &[Uuid]) -> Value {
     json!({"pool":"stratego:1v1","rules_version":"1","source":"room","room_code":"TEST","seats":accounts.iter().enumerate().map(|(i,id)|json!({"seat":i,"account_id":id})).collect::<Vec<_>>()})
 }
+
+async fn bearer(state: &AppState, id: Uuid) -> String {
+    use accounts_server::auth::{self, Account};
+    let mut tx = state.db.begin().await.unwrap();
+    let account: Account =
+        sqlx::query_as("SELECT id,name::text,kind,flag FROM accounts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let (sid, refresh, age) = auth::create_session(&mut tx, &account, "test", None)
+        .await
+        .unwrap();
+    let response = auth::session_response(
+        &state.auth,
+        &mut tx,
+        sid,
+        account,
+        "accounts",
+        &refresh,
+        age,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["access_token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn game_drain_controls_are_scoped_and_stop_existing_queue_dispatch(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let internal = http::internal_routes().with_state(state.clone());
+    let public = http::public_routes().with_state(state.clone());
+    let ids = [account(&state).await, account(&state).await];
+    let tokens = vec![bearer(&state, ids[0]).await, bearer(&state, ids[1]).await];
+    let partition = Partition {
+        game: "stratego".into(),
+        pool: "stratego:1v1".into(),
+        variant: "stratego".into(),
+        rated: true,
+        rules_version: "1".into(),
+    };
+    for token in &tokens {
+        assert_eq!(
+            call(
+                public.clone(),
+                "POST",
+                "/v1/matchmaking/queue",
+                json!(partition),
+                token
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        call(
+            public.clone(),
+            "POST",
+            "/internal/v1/accepting-new",
+            json!({"accepting_new":false}),
+            CREDENTIAL
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            internal.clone(),
+            "POST",
+            "/internal/v1/accepting-new",
+            json!({"accepting_new":false}),
+            "wrong"
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            internal.clone(),
+            "POST",
+            "/internal/v1/accepting-new",
+            json!({"accepting_new":false,"game":"sorry"}),
+            CREDENTIAL
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        call(
+            internal.clone(),
+            "POST",
+            "/internal/v1/accepting-new",
+            json!({"accepting_new":false}),
+            CREDENTIAL
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let other: bool = sqlx::query_scalar("SELECT accepting_new FROM games WHERE id='sorry'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert!(other);
+    accounts_server::matchmaking::tick(&state).await.unwrap();
+    assert!(state.queue.lock().await.requests.is_empty());
+    assert_eq!(state.queue.lock().await.entries.len(), 2);
+    assert_eq!(
+        call(
+            public.clone(),
+            "POST",
+            "/v1/matchmaking/queue",
+            json!(partition),
+            &tokens[0]
+        )
+        .await
+        .1["error"],
+        "game_draining"
+    );
+    accounts_server::admin::set_accepting_new(&state.db, "stratego", true)
+        .await
+        .unwrap();
+    accounts_server::matchmaking::tick(&state).await.unwrap();
+    let request = *state.queue.lock().await.requests.keys().next().unwrap();
+    let path = format!("/v1/matchmaking/requests/{request}/accept");
+    assert_eq!(
+        call(public.clone(), "POST", &path, json!({}), &tokens[0])
+            .await
+            .0,
+        StatusCode::OK
+    );
+    accounts_server::admin::set_accepting_new(&state.db, "stratego", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(public.clone(), "POST", &path, json!({}), &tokens[1])
+            .await
+            .1["error"],
+        "game_draining"
+    );
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE kind='CreateRoom'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+    assert!(matches!(
+        state.queue.lock().await.requests[&request].state,
+        accounts_server::queue::RequestState::Reserved
+    ));
+    accounts_server::admin::set_accepting_new(&state.db, "stratego", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(public, "POST", &path, json!({}), &tokens[1]).await.0,
+        StatusCode::OK
+    );
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM events WHERE kind='CreateRoom' AND game_id='stratego'",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+    assert!(
+        accounts_server::admin::set_accepting_new(&state.db, "unknown", false)
+            .await
+            .is_err()
+    );
+}
 #[sqlx::test(migrations = "./migrations")]
 async fn ingestion_is_late_safe_idempotent_and_credential_scoped(db: PgPool) {
     let state = setup(db).await;

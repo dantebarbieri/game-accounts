@@ -94,6 +94,32 @@ async fn memory() -> (Store, AccountsClient, Arc<FakeAccounts>) {
     (store, client, fake)
 }
 
+#[tokio::test]
+async fn accepting_new_control_uses_scoped_endpoint_and_surfaces_failures() {
+    let (_, client, fake) = memory().await;
+    client.set_accepting_new(false).await.unwrap();
+    client.set_accepting_new(true).await.unwrap();
+    let calls = fake.calls();
+    let controls = calls
+        .iter()
+        .filter(|(_, path, _)| path == "/internal/v1/accepting-new")
+        .collect::<Vec<_>>();
+    assert_eq!(controls.len(), 2);
+    assert_eq!(
+        controls[0],
+        &(
+            "POST".into(),
+            "/internal/v1/accepting-new".into(),
+            Some(json!({"accepting_new":false}))
+        )
+    );
+    assert_eq!(controls[1].2, Some(json!({"accepting_new":true})));
+    fake.fail_next(403);
+    assert!(client.set_accepting_new(false).await.is_err());
+    fake.lose_next_response();
+    assert!(client.set_accepting_new(false).await.is_err());
+}
+
 struct Disk {
     dir: PathBuf,
     url: String,

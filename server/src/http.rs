@@ -70,6 +70,7 @@ pub fn public_routes() -> Router<AppState> {
 pub fn internal_routes() -> Router<AppState> {
     Router::new()
         .route("/internal/v1/health", get(internal_health))
+        .route("/internal/v1/accepting-new", post(accepting_new))
         .route("/internal/v1/matches/{local}", put(crate::matches::open))
         .route(
             "/internal/v1/matches/{local}/seat-outcomes",
@@ -93,6 +94,20 @@ pub fn internal_routes() -> Router<AppState> {
         .route("/internal/v1/legacy/skyjo/map", get(crate::legacy::mapping))
         .route("/internal/v1/presence", post(presence))
         .route("/.well-known/jwks.json", get(jwks))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptingNew {
+    accepting_new: bool,
+}
+async fn accepting_new(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AcceptingNew>,
+) -> ApiResult<Json<Value>> {
+    let game = crate::matches::game(&state, &headers).await?;
+    crate::admin::set_accepting_new(&state.db, &game, body.accepting_new).await?;
+    Ok(Json(json!({"accepting_new":body.accepting_new})))
 }
 async fn ready(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     sqlx::query("SELECT 1").execute(&state.db).await?;

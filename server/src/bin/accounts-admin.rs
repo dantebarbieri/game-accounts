@@ -1,5 +1,5 @@
 use accounts_server::{admin, config::Config, rating_store};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -34,6 +34,10 @@ enum Command {
         command: LegacyCommand,
     },
     SyncGames,
+    Games {
+        #[command(subcommand)]
+        command: GamesCommand,
+    },
     RotateKeys {
         target_kid: String,
         #[arg(long)]
@@ -46,6 +50,19 @@ enum BotsCommand {
         #[arg(long)]
         manifest: std::path::PathBuf,
     },
+}
+#[derive(Subcommand)]
+enum GamesCommand {
+    AcceptingNew {
+        game: String,
+        #[arg(value_enum)]
+        state: Switch,
+    },
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Switch {
+    On,
+    Off,
 }
 #[derive(Subcommand)]
 enum CalibrationCommand {
@@ -80,6 +97,15 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
     match cli.command {
+        Command::Games {
+            command: GamesCommand::AcceptingNew { game, state },
+        } => {
+            let accepting_new = matches!(state, Switch::On);
+            admin::set_accepting_new(&db, &game, accepting_new)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            println!("{}", json!({"game":game,"accepting_new":accepting_new}));
+        }
         Command::Legacy { command } => match command {
             LegacyCommand::ImportSkyjo {
                 file,
