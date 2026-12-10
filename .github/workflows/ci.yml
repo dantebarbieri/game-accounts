@@ -52,8 +52,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
       - run: pnpm build
+      - run: pnpm check
       - run: pnpm test
       - run: pnpm --filter @danteb/accounts-client exec playwright install --with-deps chromium firefox webkit
       - run: pnpm --filter @danteb/accounts-client test:browser

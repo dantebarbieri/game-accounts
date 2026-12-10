@@ -256,7 +256,7 @@ cargo test -p accounts-server --all-features --lib -- --ignored
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 pnpm install --frozen-lockfile
-pnpm check && pnpm build && pnpm test
+pnpm build && pnpm check && pnpm test
 pnpm --filter @danteb/accounts-client test:browser:install
 pnpm --filter @danteb/accounts-client test:browser
 ```
