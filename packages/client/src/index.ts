@@ -179,7 +179,7 @@ export class AccountsClient {
         await this.resync();
         if (this.controller && this.options.events !== false) this.startEvents(this.controller.signal);
         handle.postMessage({ protocol: PROTOCOL, type: "handoff_complete" }, this.origin);
-        // The frame also closes on the acknowledgement. Closing from the
+        // The frame also closes on the acknowledgment. Closing from the
         // retained opener covers browsers that delay the final message.
         setTimeout(() => { handle.close(); if (this.popup === handle) this.popup = null; }, 100);
       }).catch(error => {

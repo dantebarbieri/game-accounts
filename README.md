@@ -4,6 +4,13 @@ Rust/axum accounts service, Postgres migrations, a game-server Rust client, pure
 ratings/calibration logic, and browser clients for danteb.com games. This repository
 does not deploy to the homeserver or change any game repository.
 
+Use American English in authored UI text, documentation, comments and identifiers.
+Run `node scripts/check-american-english.mjs` for the same common-spelling check
+used by CI. Generated assets, dependency lockfiles and vendored code are excluded;
+the check preserves narrowly listed external API names and legacy error-code
+aliases instead of breaking their contracts. Regenerate static browser helpers
+with `pnpm build` after editing their TypeScript sources.
+
 ## Packages
 
 | Consumer | Package | Version |
@@ -173,7 +180,7 @@ Ledger calls borrow the game's transaction and return **Staged, not durable**.
 Commit the action and ledger item together before broadcasting. The delivery
 worker reads only committed rows, preserves open/outcome/terminal FIFO order,
 parks 422 responses, retries transport failures, and retains the ledger until its
-terminal acknowledgement. SQLite uses WAL and FULL synchronization; Postgres
+terminal acknowledgment. SQLite uses WAL and FULL synchronization; Postgres
 uses the caller's existing game database. Run just one delivery worker per store.
 
 Queue rooms must use acknowledged queued-open before gameplay starts. Unknown,

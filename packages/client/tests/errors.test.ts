@@ -66,7 +66,7 @@ describe("notification and passkey failures", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["NotAllowedError", "cancelled"], ["AbortError", "cancelled"],
+    ["NotAllowedError", "canceled"], ["AbortError", "canceled"],
     ["InvalidStateError", "already registered"], ["NotSupportedError", "another device"],
     ["SecurityError", "secure accounts page"],
   ])("makes %s readable without raw exception text", (name, expected) => {
@@ -74,5 +74,10 @@ describe("notification and passkey failures", () => {
   });
   it("rejects unsafe unknown error codes rather than rendering supplied exception text", () => {
     expect(new AccountsError("<!DOCTYPE secret>").message).toContain("(unknown_error)");
+  });
+  it("preserves the previous public cancellation code as an alias", () => {
+    const legacy = new AccountsError("passkey_cancelled");
+    expect(legacy.message).toBe(new AccountsError("passkey_canceled").message);
+    expect(legacy.code).toBe("passkey_cancelled");
   });
 });
