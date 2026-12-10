@@ -4,7 +4,7 @@ use axum::{
     http::HeaderMap,
     response::sse::{Event, KeepAlive, Sse},
 };
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{convert::Infallible, time::Duration};
@@ -16,6 +16,7 @@ pub async fn client(
     let claims = crate::auth::verify_bearer(&state.auth, &headers).await?;
     let account = claims.sub;
     let expires = claims.exp;
+    let mut shutdown = state.shutdown.clone();
     let cursor = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -62,6 +63,9 @@ pub async fn client(
             }
         },
     );
+    let stream = stream.take_until(async move {
+        let _ = shutdown.wait_for(|stopping| *stopping).await;
+    });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default().interval(Duration::from_secs(10))))
 }
 
@@ -70,6 +74,7 @@ pub async fn internal(
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let game = crate::matches::game(&state, &headers).await?;
+    let mut shutdown = state.shutdown.clone();
     let cursor = headers
         .get("last-event-id")
         .and_then(|h| h.to_str().ok())
@@ -155,5 +160,8 @@ pub async fn internal(
             }
         },
     );
+    let stream = stream.take_until(async move {
+        let _ = shutdown.wait_for(|stopping| *stopping).await;
+    });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default().interval(Duration::from_secs(10))))
 }

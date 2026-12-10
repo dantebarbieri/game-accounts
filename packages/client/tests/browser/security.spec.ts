@@ -1,6 +1,83 @@
 import { expect, test } from "@playwright/test";
 const accounts = "https://accounts.danteb.test";
 const backend = "http://localhost:4310";
+test("claim proxy HTML errors are readable and stay inline without replaying password proof", async ({ page }) => {
+  let attempts = 0;
+  await page.route(`${accounts}/v1/auth/claim/skyjo`, route => {
+    attempts++;
+    if (attempts === 2) return route.fulfill({ json: { ok: true, expires_in: 600 } });
+    return route.fulfill({ status: 502, contentType: "text/html", body: "<!DOCTYPE html><h1>Bad gateway</h1>" });
+  });
+  await page.goto(`${accounts}/claim/skyjo`);
+  await page.locator('#claim input[name="username"]').fill("LegacyAlice");
+  await page.locator('#claim input[name="password"]').fill("old-password");
+  await page.getByRole("button", { name: "Verify old password" }).click();
+  await expect(page.getByRole("status")).toHaveText("Accounts is temporarily unavailable — try again in a moment.");
+  await expect(page.locator("#claim").locator("..").getByRole("status")).toBeVisible();
+  expect(await page.getByRole("status").evaluate(element => getComputedStyle(element).position)).toBe("static");
+  await expect(page.locator('#claim input[name="password"]')).toHaveValue("");
+  expect(attempts).toBe(1);
+  await page.locator('#claim input[name="password"]').fill("old-password");
+  await page.getByRole("button", { name: "Verify old password" }).click();
+  await expect(page.getByRole("status")).toContainText("Legacy account verified");
+  await expect(page.getByRole("status")).toHaveAttribute("data-kind", "success");
+});
+test("notification registration failure retries once and reports safe inline guidance", async ({ page }) => {
+  await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: {
+    games: {}, providers: [], game_options: [{ id: "skyjo", name: "Skyjo" }], vapid_public_key: "AQID"
+  } }));
+  await page.addInitScript(() => {
+    (window as any).registrations = 0;
+    Object.defineProperty(window, "PushManager", { configurable: true, value: function () {} });
+    Object.defineProperty(window, "Notification", { configurable: true, value: { permission: "default" } });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: {
+      async register() {
+        (window as any).registrations++;
+        throw new TypeError("Failed to register a ServiceWorker: bad HTTP response 502 private diagnostic");
+      }
+    } });
+  });
+  await page.goto(`${accounts}/settings`);
+  await page.getByRole("button", { name: "Enable selected reminders" }).click();
+  await expect(page.getByRole("status")).toHaveText("Accounts is temporarily unavailable — try again in a moment.");
+  await expect(page.getByRole("button", { name: "Enable selected reminders" }).locator("../..").getByRole("status")).toBeVisible();
+  expect(await page.evaluate(() => (window as any).registrations)).toBe(2);
+  if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("status").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-notifications-inline-error.png` });
+  }
+  await page.evaluate(() => { (window as any).Notification.permission = "denied"; });
+  await page.getByRole("button", { name: "Enable selected reminders" }).click();
+  await expect(page.getByRole("status")).toContainText("Allow notifications for this site in your browser settings");
+  expect(await page.evaluate(() => (window as any).registrations)).toBe(2);
+});
+test("saved passkeys show editable nicknames and added and last-used dates", async ({ page }) => {
+  let label = "Passkey";
+  await page.route(`${accounts}/v1/me`, route => route.fulfill({ json: { id: "guest-1", name: "Player", kind: "full", flag: null } }));
+  await page.route(`${accounts}/v1/auth/methods/list`, route => route.fulfill({ json: { methods: [{
+    id: "test-key", label, created_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-10T09:00:00Z"
+  }] } }));
+  await page.route(`${accounts}/v1/auth/passkeys/test-key`, route => {
+    expect(route.request().method()).toBe("PATCH");
+    label = route.request().postDataJSON().label;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(`${accounts}/settings`);
+  const methods = page.locator("#methods");
+  await expect(methods.getByLabel("Passkey nickname")).toHaveValue("Passkey");
+  await expect(methods).toContainText("Added:");
+  await expect(methods).toContainText("Last used:");
+  await expect(methods).not.toContainText("date unavailable");
+  await methods.getByLabel("Passkey nickname").fill("Home laptop");
+  await methods.getByRole("button", { name: "Save nickname" }).click();
+  await expect(page.getByRole("status")).toHaveText("Passkey nickname saved.");
+  await expect(methods.getByLabel("Passkey nickname")).toHaveValue("Home laptop");
+  if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-settings-passkey-nicknames.png`, fullPage: true });
+  }
+});
 test("legacy claim clears passwords and gates fresh OAuth attachment on successful proof", async ({ page }) => {
   let attempts = 0;
   await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: { games: {}, providers: ["github"] } }));
@@ -193,7 +270,39 @@ test("client ignores same-origin replies from the wrong window and keeps tokens 
   expect(await page.evaluate(() => ({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) }))).toEqual({ local: [], session: [] });
   await page.evaluate(() => (window as any).client.destroy());
 });
-test("only one fetch SSE connection per game origin", async ({ context, request }) => {
+test("event clients reconnect after EOF and restart outages with their last cursor", async ({ page, browserName }) => {
+  const cursors: (string | undefined)[] = [];
+  await page.route(`${accounts}/v1/events`, route => {
+    cursors.push(route.request().headers()["last-event-id"]);
+    return cursors.length === 2
+      ? route.fulfill({ status: 503, contentType: "text/html", body: "<!DOCTYPE html>Restarting" })
+      : route.fulfill({ contentType: "text/event-stream", body: `id: ${cursors.length === 1 ? 41 : 42}\nevent: test\ndata: {}\n\n` });
+  });
+  await page.goto("https://pandemic.danteb.test");
+  await page.evaluate(async () => {
+    const { AccountsClient } = await import("https://accounts.danteb.test/dist/index.js");
+    const client = new AccountsClient({ origin: "https://accounts.danteb.test" });
+    (window as any).client = client;
+    (window as any).eventIds = [];
+    client.onEvent(event => (window as any).eventIds.push(event.id));
+    const button = document.createElement("button"); button.textContent = "Connect client";
+    button.onclick = () => client.openPopup(); document.body.append(button);
+  });
+  if (browserName === "webkit") {
+    await page.getByRole("button", { name: "Connect client" }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
+  }
+  await page.evaluate(() => (window as any).client.start());
+  await expect.poll(() => page.evaluate(() => (window as any).eventIds), { timeout: 10_000 }).toContain("42");
+  expect(cursors.slice(0, 3)).toEqual([undefined, "41", "41"]);
+  expect(await page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
+  await page.evaluate(() => (window as any).client.destroy());
+});
+test("only one fetch SSE connection per game origin", async ({ context }) => {
+  // Keep the leader's request open. The shared mock normally completes SSE
+  // bodies, so its cumulative reconnect counter is not a concurrency measure.
+  const streams: import("@playwright/test").Route[] = [];
+  await context.route(`${accounts}/v1/events`, route => { streams.push(route); });
   const pages = await Promise.all([context.newPage(), context.newPage()]);
   await Promise.all(pages.map(async page => {
     await page.goto("https://pandemic.danteb.test");
@@ -211,7 +320,14 @@ test("only one fetch SSE connection per game origin", async ({ context, request 
       await (window as any).client.start();
     });
   }));
-  await expect.poll(async () => (await (await request.get(`${backend}/metrics`)).json()).sseConnections).toBe(1);
+  await expect.poll(() => streams.length).toBe(1);
+  const held = await pages[0].evaluate(async () => {
+    const locks = await navigator.locks.query();
+    return locks.held?.filter(lock => lock.name === "accounts-events:https://accounts.danteb.test").length;
+  });
+  expect(held).toBe(1);
+  expect(streams).toHaveLength(1);
+  await streams[0].abort();
   await Promise.all(pages.map(page => page.evaluate(() => (window as any).client.destroy())));
 });
 

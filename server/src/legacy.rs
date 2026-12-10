@@ -1114,6 +1114,7 @@ mod tests {
             auth,
             config: Arc::new(config),
             queue: Arc::new(Mutex::new(crate::queue::Matchmaker::default())),
+            shutdown: tokio::sync::watch::channel(false).1,
         };
         let app = crate::http::internal_routes().with_state(state);
         for (credential, expected) in [

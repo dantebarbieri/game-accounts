@@ -26,7 +26,18 @@ before expiry. A 401 is retried once with a fresh token.
 Unicode flag emoji, preserves literal emoji, and supplies a missing-symbol
 fallback. Svelte and accounts pages share this formatter. The client build
 copies its compiled module to `server/static/symbol.js`; keep that deployed
-asset alongside `accounts.js`. Profile form values remain raw ISO codes.
+asset alongside `accounts.js`. The build also copies the shared safe HTTP/error
+helper to `server/static/errors.js`; deploy it alongside `accounts.js` and `frame.js`.
+Profile form values remain raw ISO codes.
+
+JSON calls validate HTTP status and content type before decoding. Proxy HTML,
+malformed JSON, network failures and known API codes produce safe, readable errors
+instead of parser/DOM exception text. `AccountsError` exposes a stable `code` and
+optional HTTP `status`; use exported `accountErrorMessage(error)` for user-facing
+feedback. Unknown API codes appear only as bounded identifiers, never response
+bodies or server-supplied messages. GETs retry a 502/503 once after 250 ms; mutations
+are not automatically replayed. Notification registration/subscription retries a
+transient browser failure once and explains denied browser permissions.
 
 `start()` catches connection failures and exposes `status: "unavailable"` and
 an error. `getToken` and `api` reject on failure. Existing game sockets and local
@@ -146,6 +157,10 @@ without same-origin/scripts on the frame. The parent must allow this frame in CS
   Discoverable credentials and required user verification are set client-side
   and must also be enforced server-side.
 * Cookie JSON `POST /v1/auth/methods/list {}` → `{methods:[...]}`;
+  passkeys include `label`, `created_at` and nullable `last_used_at`.
+  `PATCH /v1/auth/passkeys/{credential_id} {label}` renames a passkey (trimmed,
+  1–80 characters, no controls; recent verification required). Settings shows
+  editable nicknames and added/last-used dates; no vendor identity is guessed.
   `DELETE /v1/auth/methods/{provider}/{subject} {}`,
   `DELETE /v1/auth/passkeys/{credential_id} {}`; enforce recent re-auth and no
   last-method removal. `POST /v1/auth/logout-all {}`.
