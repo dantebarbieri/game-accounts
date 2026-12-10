@@ -26,6 +26,9 @@ async fn main() -> anyhow::Result<()> {
         .connect(&config.database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
+    accounts_server::legacy::purge(&db)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     for game in &config.games {
         let credential = std::fs::read_to_string(&game.credential_file)?;
         anyhow::ensure!(credential.trim().len() >= 32, "game credential too short");
@@ -100,6 +103,10 @@ async fn main() -> anyhow::Result<()> {
                 _=interval.tick()=>{
                     if let Err(error)=accounts_server::matchmaking::tick(&tick_state).await{tracing::error!(?error,"matchmaking tick failed");}
                     count+=1;
+                    if count.is_multiple_of(60)
+                        && let Err(error)=accounts_server::legacy::purge(&tick_state.db).await{
+                            tracing::error!(?error,"legacy hash purge failed");
+                    }
                     if count.is_multiple_of(3600)
                         && let Err(error)=accounts_server::admin::maintenance(&tick_state).await{
                             tracing::error!(?error,"retention maintenance failed");

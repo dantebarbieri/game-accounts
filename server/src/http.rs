@@ -64,6 +64,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/popup", get(frame))
         .route("/login", get(page))
         .route("/settings", get(page))
+        .route("/claim/skyjo", get(page))
         .route("/admin", get(page))
 }
 pub fn internal_routes() -> Router<AppState> {
@@ -89,6 +90,7 @@ pub fn internal_routes() -> Router<AppState> {
         )
         .route("/internal/v1/events", get(crate::events::internal))
         .route("/internal/v1/bots", get(bots))
+        .route("/internal/v1/legacy/skyjo/map", get(crate::legacy::mapping))
         .route("/internal/v1/presence", post(presence))
         .route("/.well-known/jwks.json", get(jwks))
 }

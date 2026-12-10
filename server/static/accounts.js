@@ -1,9 +1,10 @@
 import { formatAccountSymbol } from "./symbol.js";
 let token;
+let claimReady = false;
 const status = document.getElementById("status");
 const tell = message => { status.textContent = message; };
 document.querySelectorAll("[data-page]").forEach(section => {
-  section.hidden = section.dataset.page !== (location.pathname === "/settings" ? "settings" : location.pathname === "/admin" ? "admin" : "login");
+  section.hidden = section.dataset.page !== (location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : "login");
 });
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
@@ -40,16 +41,18 @@ function credentialJSON(value) {
 }
 function returnTo() { return new URLSearchParams(location.search).get("return_to") ?? location.origin; }
 action("[data-provider]", async button => {
-  const op = location.pathname === "/settings" ? "link" : new URLSearchParams(location.search).get("op") ?? "login";
+  if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
+  const op = location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/settings" ? "link" : new URLSearchParams(location.search).get("op") ?? "login";
   const flow = await cookie("/v1/auth/flows", { op, provider: button.dataset.provider, return_to: returnTo() });
   const url = new URL(flow.url);
   if (url.protocol !== "https:" && !(location.hostname === "localhost" && url.hostname === "localhost")) throw new Error("Unsafe authentication redirect");
   location.assign(url.href);
 });
 async function passkey(register) {
+  if (location.pathname === "/claim/skyjo" && !claimReady) throw new Error("Verify your old Skyjo password first.");
   if (!window.PublicKeyCredential) throw new Error("Passkeys are unavailable in this browser");
   const kind = register ? "register" : "authenticate";
-  const start = await cookie(`/v1/auth/passkeys/${kind}/start`, { op: register ? location.pathname === "/settings" ? "link" : "upgrade" : location.pathname === "/settings" ? "reauth" : "login", return_to: returnTo() });
+  const start = await cookie(`/v1/auth/passkeys/${kind}/start`, { op: register ? location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/settings" ? "link" : "upgrade" : location.pathname === "/settings" ? "reauth" : "login", return_to: returnTo() });
   const options = start.publicKey ?? start.public_key ?? start.options?.publicKey ?? start.options;
   options.challenge = decode(options.challenge);
   if (register) {
@@ -98,8 +101,15 @@ document.getElementById("profile")?.addEventListener("submit", async event => {
 document.getElementById("claim")?.addEventListener("submit", async event => {
   event.preventDefault();
   try {
-    await cookie("/v1/auth/claim/skyjo", Object.fromEntries(new FormData(event.target)));
-    event.target.reset(); tell("Legacy account verified. Continue to attach a login method within 10 minutes.");
+    claimReady = false;
+    document.getElementById("claim-methods").disabled = true;
+    const body = Object.fromEntries(new FormData(event.target));
+    if (!body.name) delete body.name;
+    try { await cookie("/v1/auth/claim/skyjo", { ...body, return_to: returnTo() }); }
+    finally { event.target.elements.password.value = ""; }
+    claimReady = true;
+    document.getElementById("claim-methods").disabled = false;
+    tell("Legacy account verified. Attach a new login method within 10 minutes. A method already used by another account cannot be moved.");
   } catch (error) { tell(error.message); }
 });
 action("#logout", async () => { await cookie("/v1/session/logout", { scope: "accounts", embedder_origin: location.origin }); token = undefined; new BroadcastChannel("accounts-session-invalidated").postMessage({ type: "clear" }); location.assign("/login"); });

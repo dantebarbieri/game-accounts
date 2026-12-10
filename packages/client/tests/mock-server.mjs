@@ -50,6 +50,7 @@ for (const port of [4310, 4311, 4312, 4313]) {
       return res.end(`<!doctype html><body><iframe id="frame" src="${accounts}/frame"></iframe><script>window.messages=[];window.addEventListener("message",e=>messages.push({origin:e.origin,data:e.data}));window.ask=(id,scope="game",extra={})=>document.querySelector("iframe").contentWindow.postMessage({protocol:"danteb.accounts.v1",type:"token",id,scope,...extra},"${accounts}");</script></body>`);
     }
     let file;
+    if (url.pathname === "/claim/skyjo") file = new URL("index.html", staticDir);
     if (url.pathname === "/frame") file = new URL("frame.html", staticDir);
     if (url.pathname.startsWith("/static/") && /^\/static\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(8), staticDir);
     if (url.pathname.startsWith("/dist/") && /^\/dist\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(6), distDir);

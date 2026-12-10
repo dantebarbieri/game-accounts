@@ -245,6 +245,7 @@ pub async fn sync_bots(db: &sqlx::PgPool, manifest: BotManifest) -> anyhow::Resu
     Ok(())
 }
 pub async fn maintenance(state: &AppState) -> ApiResult<()> {
+    crate::legacy::purge(&state.db).await?;
     let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM refresh_tokens WHERE rotated_at<now()-interval '1 day'")
         .execute(&mut *tx)

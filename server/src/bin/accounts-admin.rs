@@ -29,6 +29,10 @@ enum Command {
         #[command(subcommand)]
         command: CalibrationCommand,
     },
+    Legacy {
+        #[command(subcommand)]
+        command: LegacyCommand,
+    },
     SyncGames,
     RotateKeys {
         target_kid: String,
@@ -47,9 +51,28 @@ enum BotsCommand {
 enum CalibrationCommand {
     Import { file: std::path::PathBuf },
 }
+#[derive(Subcommand)]
+enum LegacyCommand {
+    ImportSkyjo {
+        #[arg(
+            long,
+            required_unless_present = "database_url_env",
+            conflicts_with = "database_url_env"
+        )]
+        file: Option<std::path::PathBuf>,
+        #[arg(long, required_unless_present = "file")]
+        database_url_env: Option<String>,
+        #[arg(long, required = true)]
+        restore_verified: bool,
+    },
+    PurgeSkyjo,
+}
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    tracing_subscriber::fmt()
+        .with_env_filter("info")
+        .with_writer(std::io::stderr)
+        .init();
     let cli = Cli::parse();
     let db = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
@@ -57,6 +80,50 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
     match cli.command {
+        Command::Legacy { command } => match command {
+            LegacyCommand::ImportSkyjo {
+                file,
+                database_url_env,
+                restore_verified,
+            } => {
+                anyhow::ensure!(
+                    restore_verified,
+                    "verify a scratch restore before importing"
+                );
+                let users = if let Some(file) = file {
+                    serde_json::from_slice::<Vec<accounts_server::legacy::LegacyUser>>(
+                        &std::fs::read(file)?,
+                    )?
+                } else {
+                    let variable =
+                        database_url_env.ok_or_else(|| anyhow::anyhow!("source is required"))?;
+                    let source = sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(1)
+                        .connect(&std::env::var(variable)?)
+                        .await?;
+                    let mut tx = source.begin().await?;
+                    sqlx::query("SET TRANSACTION READ ONLY")
+                        .execute(&mut *tx)
+                        .await?;
+                    let users = sqlx::query_as::<_, accounts_server::legacy::LegacyUser>(
+                        "SELECT id,username,password_hash FROM public.users ORDER BY id",
+                    )
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                    source.close().await;
+                    users
+                };
+                let summary = accounts_server::legacy::import_skyjo(&db, users).await?;
+                println!("{}", serde_json::to_string(&summary)?);
+            }
+            LegacyCommand::PurgeSkyjo => {
+                let purged = accounts_server::legacy::purge(&db)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                println!("{}", json!({"purged":purged}));
+            }
+        },
         Command::RotateKeys {
             target_kid,
             compromised,
