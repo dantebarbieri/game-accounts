@@ -1,6 +1,7 @@
 import { PROTOCOL, isTokenResponse, trustedReply, type Account, type Scope, type TokenResponse } from "./protocol.js";
 import { readEvents, type ServerEvent } from "./sse.js";
 export { readEvents, PROTOCOL, trustedReply };
+export { formatAccountSymbol } from "./symbol.js";
 export type { Account, Scope, TokenResponse, ServerEvent };
 
 export interface ActiveGame {

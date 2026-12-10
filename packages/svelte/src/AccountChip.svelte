@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AccountsClient } from "@danteb/accounts-client";
+  import { formatAccountSymbol, type AccountsClient } from "@danteb/accounts-client";
   import { accountStore } from "./store.js";
   let { client, onSignIn }: { client: AccountsClient; onSignIn?: () => void } = $props();
   const account = $derived(accountStore(client));
@@ -8,7 +8,7 @@
 <div class="account-chip" aria-live="polite">
   {#if $account.account}
     <a href={client.settingsUrl()} target="_blank" rel="noopener noreferrer">
-      <span aria-hidden="true">{$account.account.flag ?? "👤"}</span>
+      <span aria-hidden="true">{formatAccountSymbol($account.account.flag)}</span>
       {$account.account.name}
       {#if $account.account.kind === "bot"}<span>BOT</span>{/if}
       {#if turns}<span aria-label={`${turns} games waiting for your turn`}>Your turn ({turns})</span>{/if}

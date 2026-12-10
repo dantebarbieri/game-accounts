@@ -22,6 +22,12 @@ Never put tokens in URLs, persistent stores, analytics or logs. `getState()` con
 profile/game state, not tokens. Tokens are refreshed approximately two minutes
 before expiry. A 401 is retried once with a fresh token.
 
+`formatAccountSymbol(flag)` converts ISO country codes (for example `US`) to
+Unicode flag emoji, preserves literal emoji, and supplies a missing-symbol
+fallback. Svelte and accounts pages share this formatter. The client build
+copies its compiled module to `server/static/symbol.js`; keep that deployed
+asset alongside `accounts.js`. Profile form values remain raw ISO codes.
+
 `start()` catches connection failures and exposes `status: "unavailable"` and
 an error. `getToken` and `api` reject on failure. Existing game sockets and local
 play should continue. `destroy()` removes the frame, closes its popup, cancels

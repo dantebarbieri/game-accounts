@@ -1,8 +1,12 @@
+import { formatAccountSymbol } from "./symbol.js";
 let token;
 const status = document.getElementById("status");
 const tell = message => { status.textContent = message; };
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== (location.pathname === "/settings" ? "settings" : location.pathname === "/admin" ? "admin" : "login");
+});
+document.querySelectorAll('select[name="flag"] option').forEach(option => {
+  if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
 async function cookie(path, body = {}, method = "POST") {
   if (!navigator.locks) throw new Error("Web Locks are required for safe session coordination");
@@ -132,7 +136,7 @@ action("#push-disable", async () => {
 });
 if (location.pathname === "/settings") bearer("/v1/me").then(account => {
   account = account.account ?? account;
-  document.getElementById("identity").textContent = `${account.flag ?? ""} ${account.name} (${account.kind})`;
+  document.getElementById("identity").textContent = `${formatAccountSymbol(account.flag)} ${account.name} (${account.kind})`;
   document.querySelector('[name="name"]').value = account.name;
   document.querySelector('[name="flag"]').value = account.flag ?? "";
   void loadMethods().catch(error => tell(error.message));
