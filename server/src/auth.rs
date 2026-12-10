@@ -979,7 +979,22 @@ async fn logout(
     let mut tx = state.db.begin().await?;
     crate::keys::lock(&mut tx).await?;
     revoke(&mut tx, sid).await?;
-    let guest = create_limited_guest(&mut tx, &state, ip).await?;
+    let guest = match create_limited_guest(&mut tx, &state, ip).await {
+        Ok(guest) => guest,
+        Err(error) if error.0 == StatusCode::TOO_MANY_REQUESTS => {
+            // Exhausting the replacement-guest budget must not prevent logout.
+            tx.commit().await?;
+            let mut response = error.into_response();
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, cookie_header(REFRESH_COOKIE, "", 0)?);
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return Ok(response);
+        }
+        Err(error) => return Err(error),
+    };
     let (sid, token, age) = create_session(&mut tx, &guest, &state.keys.current_kid, None).await?;
     let response = session_response(&state, &mut tx, sid, guest, aud, &token, age).await?;
     tx.commit().await?;
@@ -1418,45 +1433,90 @@ pub(crate) mod tests {
 
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires DATABASE_URL and PostgreSQL database-creation privileges"]
-    async fn postgres_guest_cap_separates_proxy_clients_and_preserves_sessions(pool: PgPool) {
+    async fn postgres_guest_cap_separates_proxy_clients_and_still_allows_logout(pool: PgPool) {
         let mut state = state(pool);
         state.trusted_proxies = parse_trusted_proxies("10.0.0.2").unwrap();
         state.initialize_keys().await.unwrap();
-        let app = router(state);
+        let app = router(state.clone());
         let peer = "10.0.0.2:1234".parse().unwrap();
         let mut token = None;
         for _ in 0..10 {
             let response = guest_request(
-                app.clone(), "/v1/session/ensure", peer, Some("198.51.100.10"), None,
-            ).await;
+                app.clone(),
+                "/v1/session/ensure",
+                peer,
+                Some("198.51.100.10"),
+                None,
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::OK);
             token.get_or_insert_with(|| response_token(&response));
         }
         let response = guest_request(
-            app.clone(), "/v1/session/ensure", peer,
-            Some("203.0.113.99,198.51.100.10"), None,
-        ).await;
+            app.clone(),
+            "/v1/session/ensure",
+            peer,
+            Some("203.0.113.99,198.51.100.10"),
+            None,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         let other_client = guest_request(
-            app.clone(), "/v1/session/ensure", peer, Some("198.51.100.20"), None,
-        ).await;
+            app.clone(),
+            "/v1/session/ensure",
+            peer,
+            Some("198.51.100.20"),
+            None,
+        )
+        .await;
         assert_eq!(other_client.status(), StatusCode::OK);
         let existing = guest_request(
-            app.clone(), "/v1/session/ensure", peer, Some("198.51.100.10"), token.as_deref(),
-        ).await;
+            app.clone(),
+            "/v1/session/ensure",
+            peer,
+            Some("198.51.100.10"),
+            token.as_deref(),
+        )
+        .await;
         assert_eq!(existing.status(), StatusCode::OK);
         let token = response_token(&existing);
         let logout = guest_request(
-            app.clone(), "/v1/session/logout", peer, Some("198.51.100.10"), Some(&token),
-        ).await;
+            app.clone(),
+            "/v1/session/logout",
+            peer,
+            Some("198.51.100.10"),
+            Some(&token),
+        )
+        .await;
         assert_eq!(logout.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            logout.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        assert!(
+            current_session(&state, &refresh_headers(&token))
+                .await
+                .is_err()
+        );
         let existing = guest_request(
-            app.clone(), "/v1/session/ensure", peer, Some("198.51.100.10"), Some(&token),
-        ).await;
-        assert_eq!(existing.status(), StatusCode::OK);
+            app.clone(),
+            "/v1/session/ensure",
+            peer,
+            Some("198.51.100.10"),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(existing.status(), StatusCode::TOO_MANY_REQUESTS);
         let malformed = guest_request(
-            app, "/v1/session/ensure", peer, Some("bad,198.51.100.20"), None,
-        ).await;
+            app,
+            "/v1/session/ensure",
+            peer,
+            Some("bad,198.51.100.20"),
+            None,
+        )
+        .await;
         assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     }
 
@@ -1472,7 +1532,9 @@ pub(crate) mod tests {
             let app = app.clone();
             jobs.spawn(async move {
                 let spoofed = format!("198.51.100.{index}");
-                guest_request(app, "/v1/session/ensure", peer, Some(&spoofed), None).await.status()
+                guest_request(app, "/v1/session/ensure", peer, Some(&spoofed), None)
+                    .await
+                    .status()
             });
         }
         let mut accepted = 0;
@@ -1484,7 +1546,7 @@ pub(crate) mod tests {
                 status => panic!("unexpected status: {status}"),
             }
         }
-        assert_eq!((accepted,limited), (10,1));
+        assert_eq!((accepted, limited), (10, 1));
     }
 
     #[sqlx::test(migrations = "./migrations")]
