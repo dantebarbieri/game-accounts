@@ -1056,7 +1056,7 @@ async fn unlink(
     let deleted = sqlx::query(
         "DELETE FROM oauth_identities WHERE provider=$1 AND subject=$2 AND account_id=$3",
     )
-    .bind(provider)
+    .bind(&provider)
     .bind(subject)
     .bind(account.id)
     .execute(&mut *tx)
@@ -1065,6 +1065,15 @@ async fn unlink(
     if deleted == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
     }
+    crate::history::activity(
+        &mut tx,
+        account.id,
+        "sign_in_method_removed",
+        None,
+        None,
+        serde_json::json!({"method":provider}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

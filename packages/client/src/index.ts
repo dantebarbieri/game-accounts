@@ -7,6 +7,9 @@ export { formatAccountSymbol } from "./symbol.js";
 export { registerAccountHeader } from "./header.js";
 export type { AccountHeaderElement } from "./header.js";
 export type { Account, Scope, TokenResponse, ServerEvent };
+import { historyQuery, type ActivityItem, type HistoryDetail, type HistoryFilter, type HistoryFilters, type HistoryItem, type Page } from "./history.js";
+export { historyQuery };
+export type * from "./history.js";
 
 export interface ActiveGame {
   match: string; game: string; url: string; your_turn: boolean;
@@ -221,6 +224,18 @@ export class AccountsClient {
     }
     throw new AccountsError("unauthorized");
   }
+  /** The signed-in account's private activity feed, newest first. */
+  getActivity(options: { cursor?: string; limit?: number; kind?: string[] } = {}): Promise<Page<ActivityItem>> {
+    const params = new URLSearchParams();
+    if (options.cursor) params.set("cursor", options.cursor);
+    if (options.limit) params.set("limit", String(options.limit));
+    options.kind?.forEach(kind => params.append("kind", kind));
+    return this.api(`/v1/me/activity?${params}`);
+  }
+  /** The signed-in account's private game history; full accounts only. */
+  getHistory(filter: HistoryFilter = {}): Promise<Page<HistoryItem>> { return this.api(`/v1/me/history?${historyQuery(filter)}`); }
+  getHistoryEntry(id: string): Promise<HistoryDetail> { return this.api(`/v1/me/history/${encodeURIComponent(id)}`); }
+  getHistoryFilters(): Promise<HistoryFilters> { return this.api("/v1/me/history/filters"); }
   async resync(): Promise<void> {
     const generation = this.generation;
     const [games, matchmaking] = await Promise.all([

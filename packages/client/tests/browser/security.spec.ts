@@ -526,3 +526,71 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
       await expect(page.locator("#public-ratings")).toContainText("1540");
       expect(errors).toEqual([]);
     });
+
+const historyMe = { id: "me-1", name: "Ada", kind: "full", flag: null, ratings: [] };
+const historyPlayers = [
+  { seat: 0, kind: "full", account_id: "me-1", name: "Ada", bot_strategy: null, bot_difficulty: null, result: "loss", place: null, end: "forfeit", score: 2, scores: {}, side: "Medic" },
+  { seat: 1, kind: "bot", account_id: "b-1", name: "Planner-PA", bot_strategy: "Planner", bot_difficulty: "heroic", result: "loss", place: null, end: "forfeit", score: 2, scores: {}, side: "Scientist" }
+];
+const historyItem = { id: "h-1", game: "pandemic", game_name: "Pandemic", local_ref: "r-1", ended_at: "2026-12-14T19:20:00Z", result: "loss", end: "forfeit",
+  game_end: "completed", place: null, score: 2, scores: { cures: 2, outbreaks: 8 }, score_order: "desc", rated: false, duration_secs: 1200,
+  variant: "heroic", facets: { difficulty: "heroic" }, seat: 0, players: historyPlayers, replay_url: "https://pandemic.danteb.test/replay/r-1", replay: { available: true } };
+
+test("history page renders, filters on the server and links replays", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const queries: string[] = [];
+  await page.route(`${accounts}/v1/me`, route => route.fulfill({ json: historyMe }));
+  await page.route(`${accounts}/v1/me/history/filters`, route => route.fulfill({ json: {
+    games: [{ id: "pandemic", name: "Pandemic", count: 1 }], opponents: [{ id: "b-1", name: "Planner-PA", bot: true, count: 1 }],
+    difficulties: ["heroic"], bot_strategies: ["Planner"],
+    facets: [{ game: "pandemic", key: "difficulty", values: ["heroic", "standard"] }], scores: [{ game: "pandemic", keys: ["cures", "outbreaks"] }]
+  } }));
+  await page.route(`${accounts}/v1/me/history?*`, route => {
+    queries.push(new URL(route.request().url()).search);
+    return route.fulfill({ json: { items: [historyItem], next_cursor: null } });
+  });
+  await page.goto(`${accounts}/history`);
+  const entry = page.locator("#history li");
+  await expect(entry).toContainText("Pandemic · Loss");
+  await expect(entry).toContainText("vs Planner-PA (heroic)");
+  await expect(entry).toContainText("cures 2 · outbreaks 8");
+  await expect(entry.getByRole("link", { name: "Watch replay" })).toHaveAttribute("href", "https://pandemic.danteb.test/replay/r-1");
+  await page.getByLabel("Game", { exact: true }).selectOption("pandemic");
+  await page.getByLabel("Difficulty", { exact: true }).selectOption("heroic");
+  await page.getByLabel("Outbreaks at most").fill("3");
+  await page.getByLabel("Sort by").selectOption("score:desc");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect.poll(() => queries.length).toBe(2);
+  const query = new URLSearchParams(queries[1]);
+  expect(query.get("game")).toBe("pandemic");
+  expect(query.get("f.difficulty")).toBe("heroic");
+  expect(query.get("smax.outbreaks")).toBe("3");
+  expect(query.get("sort")).toBe("score");
+  await expect(page).toHaveURL(/\/history\?.*game=pandemic/);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
+      await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-history-${width}.png`, fullPage: true });
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
+test("guests are told history needs a saved account", async ({ page }) => {
+  await page.goto(`${accounts}/history`);
+  await expect(page.getByRole("heading", { name: "Save your account to keep a history" })).toBeVisible();
+});
+
+test("settings shows the private activity feed", async ({ page }) => {
+  await page.route(`${accounts}/v1/me/activity?*`, route => route.fulfill({ json: { items: [
+    { id: 2, kind: "friend_accepted", other: { id: "x", name: "Bo" }, game: null, game_name: null, history_id: null, payload: { by: "x" }, created_at: "2026-12-14T19:00:00Z" },
+    { id: 1, kind: "game_finished", other: null, game: "skyjo", game_name: "Skyjo", history_id: "h", payload: { result: "win", place: 1, seats: 3, end: "completed" }, created_at: "2026-12-14T18:00:00Z" }
+  ], next_cursor: null } }));
+  await page.goto(`${accounts}/settings`);
+  const feed = page.locator("#activity");
+  await expect(feed).toContainText("Bo accepted your friend request.");
+  await expect(feed).toContainText("You won a game of Skyjo (1st of 3).");
+  await expect(feed.getByRole("link", { name: "History" })).toHaveAttribute("href", "/history?game=skyjo");
+});

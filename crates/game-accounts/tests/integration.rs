@@ -1348,3 +1348,119 @@ async fn postgres_staging_and_action_rollback_use_the_same_transaction() {
     tx.commit().await.unwrap();
     store.pool().close().await;
 }
+
+fn history(account: Uuid) -> HistoryReport {
+    HistoryReport {
+        schema: HISTORY_SCHEMA,
+        started_at: Some(10),
+        ended_at: 20,
+        duration_secs: 10,
+        moves: 4,
+        end: HistoryEnd::Completed,
+        rated: false,
+        pool: "stratego:casual".into(),
+        variant: "stratego".into(),
+        rules_version: "2".into(),
+        engine_build: "test".into(),
+        score_order: None,
+        seats: vec![
+            HistorySeat {
+                seat: 0,
+                account_id: Some(account),
+                kind: HistorySeatKind::Full,
+                display_name: Some("Ada".into()),
+                bot: None,
+                result: SeatResult::Win,
+                place: Some(1),
+                end: SeatEnd::OpponentForfeit,
+                score: None,
+                scores: Default::default(),
+                side: Some("South".into()),
+                facets: Default::default(),
+            },
+            HistorySeat {
+                seat: 1,
+                account_id: None,
+                kind: HistorySeatKind::Anonymous,
+                display_name: Some("Guest 7".into()),
+                bot: None,
+                result: SeatResult::Loss,
+                place: Some(2),
+                end: SeatEnd::Forfeit,
+                score: None,
+                scores: Default::default(),
+                side: Some("North".into()),
+                facets: Default::default(),
+            },
+        ],
+        metadata: json!({"end_reason": "resigned"}),
+        facets: Default::default(),
+        replay: ReplayRef::for_bundle(&ReplayBundle {
+            replay_format: 1,
+            rules_rev: 2,
+            engine_build: "test".into(),
+            bundle: "opaque".into(),
+            finished_at: 20,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn history_is_staged_transactionally_and_delivered_exactly_once_with_retries() {
+    let (store, client, fake) = memory().await;
+    let id = Uuid::new_v4();
+    let report = history(Uuid::new_v4());
+    assert_eq!(report.replay.sha256.as_ref().map(String::len), Some(64));
+    assert_eq!(report.replay.bytes, Some(6));
+    // Rolled back staging publishes nothing.
+    let mut tx = store.begin().await.unwrap();
+    let _staged = tx.report_history(id, &report).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(store.history_report(id).await.unwrap().is_none());
+    // No match ledger entry is needed (e.g. an anonymous opponent).
+    let mut tx = store.begin().await.unwrap();
+    let _staged = client.report_history(&mut tx, id, &report).await.unwrap();
+    let _staged = tx.report_history(id, &report).await.unwrap();
+    let mut changed = report.clone();
+    changed.moves = 5;
+    assert!(matches!(
+        tx.report_history(id, &changed).await,
+        Err(RecordError::Conflict)
+    ));
+    tx.commit().await.unwrap();
+    // Accounts down: back off, keep the report.
+    fake.fail_next(503);
+    assert_eq!(client.deliver_once(0).await.unwrap().retried, 1);
+    assert_eq!(client.deliver_once(0).await.unwrap().acknowledged, 0);
+    assert!(store.history_report(id).await.unwrap().is_some());
+    // Lost response after Accounts stored it: the retry is a harmless duplicate.
+    fake.lose_next_response();
+    assert_eq!(client.deliver_once(10).await.unwrap().retried, 1);
+    assert_eq!(fake.history_count(), 1);
+    assert_eq!(client.deliver_once(1_000).await.unwrap().acknowledged, 1);
+    assert!(store.history_report(id).await.unwrap().is_none());
+    assert_eq!(fake.history(id).unwrap(), report);
+    assert_eq!(fake.history_count(), 1);
+    // A rejected report is parked until an operator releases it.
+    let parked = Uuid::new_v4();
+    let mut tx = store.begin().await.unwrap();
+    let _staged = tx.report_history(parked, &report).await.unwrap();
+    tx.commit().await.unwrap();
+    fake.fail_next(422);
+    assert_eq!(client.deliver_once(1_000).await.unwrap().parked, 1);
+    assert!(store.is_history_parked(parked).await.unwrap());
+    assert_eq!(client.deliver_once(5_000).await.unwrap().acknowledged, 0);
+    store.unpark_history(parked).await.unwrap();
+    assert_eq!(client.deliver_once(5_000).await.unwrap().acknowledged, 1);
+    let paths = fake
+        .calls()
+        .iter()
+        .filter(|(_, p, _)| p.starts_with("/internal/v1/history/"))
+        .count();
+    assert_eq!(paths, 5);
+    // Invalid abandoned results never reach the wire.
+    let mut invalid = report.clone();
+    invalid.end = HistoryEnd::Abandoned;
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.report_history(Uuid::new_v4(), &invalid).await.is_err());
+}

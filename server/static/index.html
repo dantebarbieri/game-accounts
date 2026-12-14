@@ -2,7 +2,7 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Your game account</title><link rel="stylesheet" href="/static/accounts.css"></head>
 <body>
-<header class="site-header"><a class="brand" href="/settings"><span aria-hidden="true">d.</span> game accounts</a><a href="/settings">Your account</a></header>
+<header class="site-header"><a class="brand" href="/settings"><span aria-hidden="true">d.</span> game accounts</a><nav class="site-nav"><a href="/history">Game history</a><a href="/settings">Your account</a></nav></header>
 <main>
 <p id="status" role="status" aria-live="polite" hidden></p>
 <section data-page="settings" hidden>
@@ -18,7 +18,31 @@
     <article class="card"><h2>Sign-in &amp; security</h2><p id="methods-help" class="muted">Use your device's fingerprint, face or PIN. Your biometric data never leaves your device.</p><ul id="methods" class="method-list"></ul><div id="saved-method-actions" class="actions" hidden><button data-passkey="authenticate">Verify with a passkey</button><button data-passkey="register">Add another passkey</button></div><div class="actions providers" hidden><button data-provider="discord" hidden>Link Discord</button><button data-provider="github" hidden>Link GitHub</button><button data-provider="google" hidden>Link Google</button></div><p id="reauth-help" class="hint" hidden>Verify within five minutes before adding or removing a method. Your last sign-in method cannot be removed.</p><a href="/claim/skyjo" class="text-link">Have an old Skyjo account?</a></article>
   </div>
   <article class="card"><div class="section-heading"><div><h2>Turn reminders</h2><p class="muted">Choose the games that can notify this device when it is your turn.</p></div><span class="badge">OPTIONAL</span></div><fieldset id="push-games"><legend class="sr-only">Games for turn reminders</legend><div id="game-toggles" class="game-toggles"></div></fieldset><p id="push-help" class="hint">Notifications are encrypted and managed separately on each device.</p><div class="actions"><button id="push-enable" class="primary">Enable selected reminders</button><button id="push-disable">Disable on this device</button></div></article>
+  <article class="card"><div class="section-heading"><div><h2>Recent activity</h2><p class="muted">Friends, finished games and account changes. Only you can see this.</p></div><a class="text-link" href="/history">All game history</a></div><ol id="activity" class="feed" aria-live="polite"></ol><p id="activity-empty" class="hint" hidden>Nothing yet. Add a friend or finish a game while signed in.</p><button id="activity-more" hidden>Show older activity</button></article>
   <article class="card"><h2>Your data &amp; session</h2><div class="actions"><button id="export">Download your data</button><button id="logout">Sign out</button><button id="logout-all">Sign out everywhere</button></div><div class="danger-zone"><div><h3>Delete account</h3><p class="hint">Permanently remove your profile and sign-in methods. Finished games retain an anonymous reference. Backups may retain data for up to 28 days.</p></div><button id="delete-account" class="danger">Delete account</button></div></article>
+</section>
+<section data-page="history" hidden>
+  <div class="page-heading"><p class="eyebrow">EVERY GAME, SAVED FOR YOU</p><h1>Game history</h1><p class="muted">Games you finish while signed in to a saved account are kept here automatically. Only you can see them.</p></div>
+  <article id="history-guest" class="card accent" hidden><h2>Save your account to keep a history</h2><p>Guest games are not saved. <a href="/settings">Save this guest with a passkey</a> and future games will appear here.</p></article>
+  <article class="card"><form id="history-filters" class="filters">
+    <div><label for="h-game">Game</label><select id="h-game" name="game"><option value="">All games</option></select></div>
+    <div><label for="h-result">Result</label><select id="h-result" name="result"><option value="">Any result</option><option value="win">Win</option><option value="loss">Loss</option><option value="draw">Draw</option><option value="none">No result</option></select></div>
+    <div><label for="h-end">How it ended</label><select id="h-end" name="end"><option value="">Any ending</option><option value="completed">Played to the end</option><option value="forfeit">I forfeited</option><option value="opponent_forfeit">Opponent forfeited</option><option value="abandoned">Abandoned</option></select></div>
+    <div><label for="h-vs">Opponents</label><select id="h-vs" name="vs"><option value="any">Anyone</option><option value="human">Includes people</option><option value="bot">Includes bots</option></select></div>
+    <div><label for="h-opponent">Specific opponent</label><select id="h-opponent" name="opponent"><option value="">Anyone</option></select></div>
+    <div><label for="h-difficulty">Bot difficulty</label><select id="h-difficulty" name="difficulty"><option value="">Any</option></select></div>
+    <div><label for="h-rated">Rated</label><select id="h-rated" name="rated"><option value="">Rated or casual</option><option value="true">Rated only</option><option value="false">Casual only</option></select></div>
+    <div><label for="h-from">From</label><input id="h-from" name="from" type="datetime-local"></div>
+    <div><label for="h-to">To</label><input id="h-to" name="to" type="datetime-local"></div>
+    <div><label for="h-score-min">Score at least</label><input id="h-score-min" name="score_min" type="number" step="any"></div>
+    <div><label for="h-score-max">Score at most</label><input id="h-score-max" name="score_max" type="number" step="any"></div>
+    <div><label for="h-sort">Sort by</label><select id="h-sort" name="sort"><option value="ended_at:desc">Newest first</option><option value="ended_at:asc">Oldest first</option><option value="duration:desc">Longest first</option><option value="duration:asc">Shortest first</option><option value="score:desc">Highest score</option><option value="score:asc">Lowest score</option></select></div>
+    <fieldset id="h-game-fields" class="filters-wide" hidden><legend>Game details</legend><div id="h-facets" class="filters"></div></fieldset>
+    <div class="actions filters-wide"><button class="primary" type="submit">Apply filters</button><button id="h-reset" type="reset">Clear</button></div>
+  </form></article>
+  <ol id="history" class="history-list" aria-live="polite"></ol>
+  <p id="history-empty" class="hint" hidden>No games match these filters.</p>
+  <button id="history-more" hidden>Load more games</button>
 </section>
 <section data-page="login" hidden>
   <div class="page-heading"><p class="eyebrow">WELCOME TO THE TABLE</p><h1>Your games.<br>One account.</h1><p class="muted">Bring your name, friends and progress to every game.</p></div>

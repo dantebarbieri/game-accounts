@@ -554,6 +554,7 @@ pub async fn finalize(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    crate::history::from_match(&mut tx, id).await?;
     let mut counted = std::collections::BTreeSet::new();
     for player in &players {
         let account: Uuid = player.get("account_id");

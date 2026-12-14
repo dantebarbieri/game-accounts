@@ -13,6 +13,7 @@ PUBLIC = os.environ.get("SMOKE_PUBLIC_URL", "http://accounts:8080")
 INTERNAL = os.environ.get("SMOKE_INTERNAL_URL", "http://172.30.239.2:8081")
 ORIGIN = "https://accounts.localhost"
 GAME_ORIGIN = "https://stratego.localhost"
+SECRETS = os.environ.get("SMOKE_SECRETS_DIR", "/secrets")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -89,7 +90,7 @@ class Browser:
 
 
 def internal(method, path, body, game="stratego", expected=200):
-    with open(f"/secrets/{game}.credential", encoding="utf-8") as file:
+    with open(f"{SECRETS}/{game}.credential", encoding="utf-8") as file:
         credential = file.read().strip()
     request = urllib.request.Request(
         INTERNAL + path, method=method,
@@ -159,7 +160,30 @@ def main():
     ratings = alice.call("GET", "/v1/me")["ratings"]
     assert any(rating["pool"] == "stratego:1v1" and rating["rating"] > 1500 for rating in ratings)
     assert alice.call("GET", "/v1/matchmaking/state")["state"] == "none"
+    history = alice.call("GET", "/v1/me/history")["items"]
+    assert len(history) == 1 and history[0]["result"] == "win", history
+    report = {
+        "schema": 1, "ended_at": payload["ended_at"], "duration_secs": 120, "moves": 12,
+        "end": "completed", "rated": True, "pool": "stratego:1v1", "variant": "stratego",
+        "rules_version": "smoke-1", "engine_build": "smoke",
+        "seats": [
+            {"seat": 0, "account_id": alice.account["id"], "kind": "full", "result": "win", "place": 1, "end": "completed", "side": "South"},
+            {"seat": 1, "account_id": bob.account["id"], "kind": "full", "result": "loss", "place": 2, "end": "completed", "side": "North"},
+        ],
+        "metadata": {"end_reason": "flag_captured"}, "replay": {"available": True, "format": 1},
+    }
+    assert internal("PUT", f"/internal/v1/history/{local}", report)["status"] == "stored"
+    assert internal("PUT", f"/internal/v1/history/{local}", report)["status"] == "duplicate"
+    internal("PUT", f"/internal/v1/history/{local}", {**report, "moves": 13}, expected=409)
+    entry = alice.call("GET", "/v1/me/history?f.side=South")["items"][0]
+    detail = alice.call("GET", f"/v1/me/history/{entry['id']}")
+    assert detail["source"] == "report" and detail["replay_url"].endswith(f"/replay/{local}"), detail
+    assert bob.call("GET", f"/v1/me/history/{entry['id']}")["seat"] == 1
+    assert bob.call("GET", "/v1/me/history?result=loss")["items"][0]["id"] == entry["id"]
+    kinds = [item["kind"] for item in alice.call("GET", "/v1/me/activity")["items"]]
+    assert kinds.count("game_finished") == 1, kinds
     print("PASS guest -> fake OAuth upgrade -> reservation -> open -> result -> public rating; idempotency and game isolation")
+    print("PASS match-derived history -> game history report (idempotent, conflict-safe) -> owner-only detail and activity")
 
 
 if __name__ == "__main__":

@@ -171,6 +171,7 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS game_actions (local_ref TEXT NOT NULL REFERENCES game_rooms(local_ref), idx BIGINT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(local_ref, idx))",
             "CREATE TABLE IF NOT EXISTS game_replays (local_ref TEXT PRIMARY KEY REFERENCES game_rooms(local_ref), body TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS game_clocks (local_ref TEXT NOT NULL, seat BIGINT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(local_ref,seat))",
+            "CREATE TABLE IF NOT EXISTS accounts_history_outbox (local_ref TEXT PRIMARY KEY, body TEXT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, next_attempt BIGINT NOT NULL DEFAULT 0, parked BIGINT NOT NULL DEFAULT 0)",
         ] {
             sqlx::query(ddl).execute(&store.pool).await?;
         }
@@ -369,6 +370,93 @@ impl Store {
             .cache_get("server_unavailability")
             .await?
             .unwrap_or_default())
+    }
+
+    /// Staged history reports awaiting delivery, oldest first.
+    pub async fn pending_history(
+        &self,
+        now: i64,
+        limit: u32,
+    ) -> Result<Vec<(MatchRef, HistoryReport, i64)>, RecordError> {
+        let rows = sqlx::query(&self.sql("SELECT local_ref, body, attempts FROM accounts_history_outbox WHERE parked=0 AND next_attempt<=? ORDER BY next_attempt, local_ref LIMIT ?"))
+            .bind(now).bind(i64::from(limit)).fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|r| {
+                let id: String = r.try_get("local_ref")?;
+                Ok((
+                    id.parse()
+                        .map_err(|_| RecordError::Invalid("stored local_ref"))?,
+                    decode_row(&r)?,
+                    r.try_get("attempts")?,
+                ))
+            })
+            .collect()
+    }
+
+    /// A report that is still waiting (or parked) for delivery.
+    pub async fn history_report(
+        &self,
+        local_ref: MatchRef,
+    ) -> Result<Option<HistoryReport>, RecordError> {
+        let row =
+            sqlx::query(&self.sql("SELECT body FROM accounts_history_outbox WHERE local_ref=?"))
+                .bind(local_ref.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(|r| decode_row(&r)).transpose()
+    }
+
+    pub async fn unpark_history(&self, local_ref: MatchRef) -> Result<(), RecordError> {
+        sqlx::query(&self.sql(
+            "UPDATE accounts_history_outbox SET parked=0, next_attempt=0, attempts=0 WHERE local_ref=?",
+        ))
+        .bind(local_ref.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn is_history_parked(&self, local_ref: MatchRef) -> Result<bool, RecordError> {
+        Ok(
+            sqlx::query(&self.sql("SELECT parked FROM accounts_history_outbox WHERE local_ref=?"))
+                .bind(local_ref.to_string())
+                .fetch_optional(&self.pool)
+                .await?
+                .map(|r| r.try_get::<i64, _>("parked"))
+                .transpose()?
+                .unwrap_or(0)
+                != 0,
+        )
+    }
+
+    pub(crate) async fn history_delivered(
+        &self,
+        id: MatchRef,
+        sent: &HistoryReport,
+    ) -> Result<(), RecordError> {
+        // Only remove the exact report that was sent.
+        sqlx::query(&self.sql("DELETE FROM accounts_history_outbox WHERE local_ref=? AND body=?"))
+            .bind(id.to_string())
+            .bind(serde_json::to_string(sent)?)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn history_failed(
+        &self,
+        id: MatchRef,
+        now: i64,
+        attempts: i64,
+        parked: bool,
+    ) -> Result<(), RecordError> {
+        let delay = 1_i64
+            .checked_shl(attempts.clamp(0, 9) as u32)
+            .unwrap_or(300)
+            .min(300);
+        sqlx::query(&self.sql("UPDATE accounts_history_outbox SET attempts=attempts+1,next_attempt=?,parked=? WHERE local_ref=?"))
+            .bind(now.saturating_add(delay)).bind(i64::from(parked)).bind(id.to_string()).execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn unpark(&self, local_ref: MatchRef) -> Result<(), RecordError> {
@@ -645,6 +733,54 @@ impl StoreTx<'_> {
             acked: false,
         });
         self.save(id, &entry).await?;
+        Ok(Staged)
+    }
+
+    /// Stage the game's history report in the caller's transaction, normally
+    /// the one that writes the final action and replay. Independent of the
+    /// match ledger: it needs no `open_match` and is delivered separately.
+    /// Restaging an identical report is a no-op; a different one conflicts.
+    pub async fn report_history(
+        &mut self,
+        id: MatchRef,
+        report: &HistoryReport,
+    ) -> Result<Staged, RecordError> {
+        let seats: HashSet<_> = report.seats.iter().map(|s| s.seat).collect();
+        if report.schema != HISTORY_SCHEMA
+            || report.seats.is_empty()
+            || report.seats.len() > 8
+            || seats.len() != report.seats.len()
+            || report.rules_version.is_empty()
+        {
+            return Err(RecordError::Invalid("history report"));
+        }
+        let abandoned = report.end == HistoryEnd::Abandoned;
+        if report.seats.iter().any(|s| {
+            (s.kind == HistorySeatKind::Bot) != s.bot.is_some()
+                || (abandoned && (s.result != SeatResult::None || s.end == SeatEnd::Completed))
+                || (!abandoned && s.end == SeatEnd::Abandoned)
+        }) {
+            return Err(RecordError::Invalid("history seat"));
+        }
+        let body = serde_json::to_string(report)?;
+        let existing =
+            sqlx::query(&self.sql("SELECT body FROM accounts_history_outbox WHERE local_ref=?"))
+                .bind(id.to_string())
+                .fetch_optional(self.connection())
+                .await?;
+        if let Some(row) = existing {
+            let stored: String = row.try_get("body")?;
+            return if stored == body {
+                Ok(Staged)
+            } else {
+                Err(RecordError::Conflict)
+            };
+        }
+        sqlx::query(&self.sql("INSERT INTO accounts_history_outbox(local_ref,body) VALUES(?,?)"))
+            .bind(id.to_string())
+            .bind(body)
+            .execute(self.connection())
+            .await?;
         Ok(Staged)
     }
 

@@ -76,6 +76,7 @@ struct FakeState {
     revoked: Vec<RevokedSession>,
     suspended: Vec<AccountId>,
     bots: Vec<BotProfile>,
+    history: HashMap<MatchRef, Value>,
 }
 
 pub struct FakeAccounts {
@@ -110,6 +111,18 @@ impl FakeAccounts {
     }
     pub fn match_state(&self, id: MatchRef) -> Option<FakeMatch> {
         self.state.lock().unwrap().matches.get(&id).cloned()
+    }
+    /// History reports accepted by the fake, keyed by local_ref.
+    pub fn history(&self, id: MatchRef) -> Option<HistoryReport> {
+        self.state
+            .lock()
+            .unwrap()
+            .history
+            .get(&id)
+            .map(|v| serde_json::from_value(v.clone()).unwrap())
+    }
+    pub fn history_count(&self) -> usize {
+        self.state.lock().unwrap().history.len()
     }
     pub fn calls(&self) -> Vec<(String, String, Option<Value>)> {
         self.state.lock().unwrap().calls.clone()
@@ -167,6 +180,23 @@ impl FakeAccounts {
         }
         if path == "/internal/v1/bots" {
             return response(200, json!(state.bots));
+        }
+        if let Some(id) = path.strip_prefix("/internal/v1/history/") {
+            let id = id.parse::<MatchRef>().map_err(|e| e.to_string())?;
+            let body = body.unwrap_or(Value::Null);
+            if serde_json::from_value::<HistoryReport>(body.clone()).is_err() {
+                return response(422, json!({"error": "invalid_history"}));
+            }
+            return match state.history.get(&id) {
+                Some(existing) if existing != &body => {
+                    response(409, json!({"error": "history_conflict"}))
+                }
+                Some(_) => response(200, json!({"status": "duplicate"})),
+                None => {
+                    state.history.insert(id, body);
+                    response(200, json!({"status": "stored"}))
+                }
+            };
         }
         let Some(tail) = path.strip_prefix("/internal/v1/matches/") else {
             return response(200, json!({}));
