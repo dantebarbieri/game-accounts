@@ -234,9 +234,8 @@ stops its reports; derived history continues for rated or all-account games.
 Tracked as GitHub issues in each repository (label `follow-up`).
 
 - **Accounts (`game-accounts`)**
-  - The `/history` page and the settings activity card were checked by unit
-    tests only, never in a browser against the dev stack; verify visually
-    after deploy.
+  - The `/history` page and activity card are covered by mocked Playwright
+    tests; verify them once against production data after deploy.
   - No backfill of matches finished before this release: deliberately
     deferred, since there are few of them.
   - Friend-visible history (results only, opt-in, off by default) is a

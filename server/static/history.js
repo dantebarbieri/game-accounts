@@ -57,8 +57,14 @@ export function mountActivity(bearer) {
     more.hidden = !cursor;
     document.getElementById("activity-empty").hidden = list.childElementCount > 0;
   };
-  more.addEventListener("click", () => { more.disabled = true; load().finally(() => { more.disabled = false; }); });
-  return load();
+  // The feed is secondary: report its failures inline, never in the page status.
+  const fail = () => {
+    const hint = document.getElementById("activity-empty");
+    hint.textContent = "Activity is unavailable right now. Reload to try again.";
+    hint.hidden = false;
+  };
+  more.addEventListener("click", () => { more.disabled = true; load().catch(fail).finally(() => { more.disabled = false; }); });
+  return load().catch(fail);
 }
 
 function describe(item) {

@@ -276,7 +276,7 @@ const ready = (async () => {
   await loadAccount();
   if (activePage === "settings") {
     await loadMethods();
-    await mountActivity(bearer).catch(report);
+    await mountActivity(bearer);
   }
   if (activePage === "history") await mountHistory(bearer, currentAccount);
   if (activePage === "public-profile") await loadPublicProfile();
