@@ -389,6 +389,14 @@ pub async fn report(
         reuse = Some(row.get::<Uuid, _>("id"));
     }
     normalize(&mut tx, &game, &mut parsed).await?;
+    // Games with no saved account are acknowledged but never stored.
+    if !parsed
+        .seats
+        .iter()
+        .any(|s| s.kind == "full" && s.account_id.is_some())
+    {
+        return Ok(Json(json!({"status":"ignored"})));
+    }
     insert(&mut tx, &game, local, &parsed, "report", Some(hash), reuse).await?;
     tx.commit().await?;
     Ok(Json(json!({"status":"stored"})))
@@ -510,6 +518,13 @@ pub async fn from_match(conn: &mut PgConnection, match_id: Uuid) -> ApiResult<()
         },
     };
     normalize(&mut *conn, &game, &mut report).await?;
+    if !report
+        .seats
+        .iter()
+        .any(|s| s.kind == "full" && s.account_id.is_some())
+    {
+        return Ok(());
+    }
     insert(conn, &game, local, &report, "match", None, None).await?;
     Ok(())
 }

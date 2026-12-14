@@ -323,9 +323,26 @@ async fn only_full_accounts_get_history_and_logged_out_games_store_nothing_perso
             report(seats, "2026-01-01T00:20:00Z")
         )
         .await
-        .0,
-        StatusCode::OK
+        .1["status"],
+        "ignored"
     );
+    // A matchmade guest reported as `full` is downgraded, so nothing is stored either.
+    let mislabeled = report(
+        vec![
+            seat(0, Some(guest), "full", "win"),
+            seat(1, None, "anonymous", "loss"),
+        ],
+        "2026-01-01T00:30:00Z",
+    );
+    assert_eq!(
+        put(&state, STRATEGO, Uuid::new_v4(), mislabeled).await.1["status"],
+        "ignored"
+    );
+    let games: i64 = sqlx::query_scalar("SELECT count(*) FROM history_games")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(games, 1);
     let entries: i64 = sqlx::query_scalar("SELECT count(*) FROM history_entries")
         .fetch_one(&state.db)
         .await

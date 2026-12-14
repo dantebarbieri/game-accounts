@@ -38,6 +38,9 @@ game's existing credential (`Authorization: Bearer <credential>`).
 - Idempotent by `(game, local_ref)` over the canonical JSON body:
   - first time: `200 {"status":"stored"}`
   - identical retry: `200 {"status":"duplicate"}`
+  - no seat is an active full account after normalization:
+    `200 {"status":"ignored"}` and nothing is stored (logged-out and
+    guest-only games, including matchmade guests reported as `full`)
   - different body: `409 {"error":"history_conflict"}` (the crate logs and
     acknowledges)
   - invalid body: `422 {"error":"invalid_history"}` (the crate parks it)
