@@ -1,5 +1,6 @@
 import { formatAccountSymbol } from "./symbol.js";
 import { AccountsError, accountErrorMessage, fetchJson, notificationOperation } from "./errors.js";
+import { mountActivity, mountHistory } from "./history.js";
 let token;
 let currentAccount;
 let profile;
@@ -12,11 +13,11 @@ const report = error => {
   tell(accountErrorMessage(error), "error");
   document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
 };
-const activePage = location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
+const activePage = location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname === "/history" ? "history" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== activePage;
 });
-document.title = { settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
+document.title = { settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
@@ -273,7 +274,11 @@ const ready = (async () => {
   const returnLink = document.getElementById("return-game");
   returnLink.hidden = returnTo() === location.origin; returnLink.href = returnTo(); returnLink.rel = "noreferrer";
   await loadAccount();
-  if (activePage === "settings") await loadMethods();
+  if (activePage === "settings") {
+    await loadMethods();
+    await mountActivity(bearer).catch(report);
+  }
+  if (activePage === "history") await mountHistory(bearer, currentAccount);
   if (activePage === "public-profile") await loadPublicProfile();
 })();
 void ready.catch(report);

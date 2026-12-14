@@ -28,6 +28,10 @@ pub fn public_routes() -> Router<AppState> {
         .route("/v1/profiles/{id}", get(crate::social::profile))
         .route("/v1/me/games", get(crate::social::my_games))
         .route("/v1/me/export", get(crate::social::export))
+        .route("/v1/me/activity", get(crate::history::feed))
+        .route("/v1/me/history", get(crate::history::list))
+        .route("/v1/me/history/filters", get(crate::history::filters))
+        .route("/v1/me/history/{id}", get(crate::history::detail))
         .route("/v1/me/signout-everywhere", post(crate::admin::signout_all))
         .route(
             "/v1/friends",
@@ -64,6 +68,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/popup", get(frame))
         .route("/login", get(page))
         .route("/settings", get(page))
+        .route("/history", get(page))
         .route("/profiles/{id}", get(page))
         .route("/claim/skyjo", get(page))
         .route("/admin", get(page))
@@ -86,6 +91,7 @@ pub fn internal_routes() -> Router<AppState> {
             post(crate::matches::abandon),
         )
         .route("/internal/v1/matches/{local}/turn", post(turn))
+        .route("/internal/v1/history/{local}", put(crate::history::report))
         .route(
             "/internal/v1/room-requests/{id}",
             post(crate::matchmaking::ack),

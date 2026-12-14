@@ -544,7 +544,39 @@ impl AccountsClient {
                 }
             }
         }
+        for (id, history, attempts) in self.store.pending_history(now, 128).await? {
+            let path = format!("/internal/v1/history/{id}");
+            let body = serde_json::to_value(&history).map_err(RecordError::from)?;
+            match self.transport.request("PUT", &path, Some(body)).await {
+                Ok(response) if (200..300).contains(&response.status) || response.status == 409 => {
+                    if response.status == 409 {
+                        tracing::error!(%id, "accounts history conflict acknowledged");
+                        report.conflicts += 1;
+                    }
+                    self.store.history_delivered(id, &history).await?;
+                    report.acknowledged += 1;
+                }
+                Ok(response) if response.status == 422 => {
+                    tracing::error!(%id, "accounts history report parked after 422; operator action required");
+                    self.store.history_failed(id, now, attempts, true).await?;
+                    report.parked += 1;
+                }
+                _ => {
+                    self.store.history_failed(id, now, attempts, false).await?;
+                    report.retried += 1;
+                }
+            }
+        }
         Ok(report)
+    }
+
+    pub async fn report_history(
+        &self,
+        tx: &mut StoreTx<'_>,
+        id: MatchRef,
+        report: &HistoryReport,
+    ) -> Result<Staged, RecordError> {
+        tx.report_history(id, report).await
     }
 
     pub async fn open_queued_match(

@@ -52,6 +52,10 @@
 //!   `Revoked{kind,subject,until}` is normalized to session/account/key events.
 //!   Id-less supplemental SSE events use `seq=0` without advancing the cursor.
 //!   Sequences increase but need not be contiguous.
+//! - [`StoreTx::report_history`] stages a [`HistoryReport`] (game history for
+//!   saved accounts, including abandoned/forfeited games and anonymous seats)
+//!   in the caller's transaction; delivery retries like the ledger. Contract:
+//!   `docs/history.md`.
 //! - [`AccountsClient::turn`], `room_request_ack`, and `presence` are async
 //!   best-effort calls with explicit errors. Current turn snapshots are cached
 //!   and resent at startup and on stream reconnect. `refresh_bots` persists the bot map;

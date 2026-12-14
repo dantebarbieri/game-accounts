@@ -234,6 +234,7 @@ async fn register_finish(
             .await?;
         account.kind = "full".into();
     }
+    crate::history::method_activity(&mut tx, user_id, &flow.op, "passkey").await?;
     oauth::consume(&mut tx, flow.id).await?;
     let mut response =
         Json(json!({"ok":true,"return_to":flow.return_to,"account":account})).into_response();
@@ -444,6 +445,15 @@ async fn remove(
     if deleted == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
     }
+    crate::history::activity(
+        &mut tx,
+        account.id,
+        "sign_in_method_removed",
+        None,
+        None,
+        json!({"method":"passkey"}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

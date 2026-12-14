@@ -15,9 +15,9 @@ with `pnpm build` after editing their TypeScript sources.
 
 | Consumer | Package | Version |
 |---|---|---|
-| Rust game servers | `game-accounts` | `0.1.0` |
+| Rust game servers | `game-accounts` | `0.2.0` |
 | Game calibration CLIs | `game-ratings` | `0.1.0` |
-| Browser code | `@danteb/accounts-client` | `0.1.0` |
+| Browser code | `@danteb/accounts-client` | `0.2.0` |
 | Svelte | `@danteb/accounts-svelte` | `0.1.0` |
 | React | `@danteb/accounts-react` | `0.1.0` |
 
@@ -217,6 +217,14 @@ not lost. Late and short results are stored; shortness affects eligibility only,
 and forfeits are exempt. Bot ratings are fixed, calibrated profile comparisons,
 never live rating opponents or human leaderboard entries. Historical
 recompute uses recorded fixed-anchor snapshots and preserves fixed rows.
+
+Game history is a separate, idempotent report: `PUT /internal/v1/history/{local_ref}`
+staged with `StoreTx::report_history` in the transaction that ends the game. It
+covers every started game with at least one saved account, including casual,
+abandoned and forfeited games and anonymous seats. Each game also serves
+`/replay/{local_ref}` with participant-only `/api/replays` access. The full
+contract, product rules and owner-only `/v1/me/history` and `/v1/me/activity`
+APIs are in [`docs/history.md`](docs/history.md).
 
 ## Administration
 

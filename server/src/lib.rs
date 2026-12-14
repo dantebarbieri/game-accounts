@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod history;
 pub mod http;
 pub mod keys;
 pub mod legacy;

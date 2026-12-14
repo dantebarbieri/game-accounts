@@ -1,7 +1,8 @@
 //! Wire DTOs shared by accounts and game servers. Rust timestamps are Unix
 //! seconds; match/event HTTP timestamps serialize as RFC3339, JWT times numeric.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub type AccountId = Uuid;
@@ -154,6 +155,157 @@ pub struct TurnState {
     pub to_move: Vec<u16>,
     #[serde(default, with = "optional_timestamp")]
     pub deadline: Option<i64>,
+}
+
+/// Wire version of [`HistoryReport`].
+pub const HISTORY_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryEnd {
+    Completed,
+    /// Ended without a result: reaped, unrecoverable, no-contest or truncated.
+    Abandoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySeatKind {
+    /// A signed-in, saved account. Only these seats get history.
+    Full,
+    Guest,
+    Anonymous,
+    Bot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatResult {
+    Win,
+    Loss,
+    Draw,
+    /// Only for abandoned games.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatEnd {
+    Completed,
+    /// This seat resigned, timed out or was forfeited after disconnecting.
+    Forfeit,
+    OpponentForfeit,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoreOrder {
+    /// Lower is better (Skyjo).
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryBot {
+    pub strategy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistorySeat {
+    pub seat: u16,
+    pub account_id: Option<AccountId>,
+    pub kind: HistorySeatKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<HistoryBot>,
+    pub result: SeatResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<u16>,
+    pub end: SeatEnd,
+    /// The game's primary score, used for sorting and range filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// Named numeric stats (`[a-z0-9_]{1,32}`, at most 16), filterable by range.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scores: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    /// Per-seat exact-match filter values; merged over the report's `facets`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub facets: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayRef {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
+    /// Lowercase hex SHA-256 of the stored [`ReplayBundle::bundle`] string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+impl ReplayRef {
+    pub fn unavailable() -> Self {
+        Self {
+            available: false,
+            format: None,
+            sha256: None,
+            bytes: None,
+        }
+    }
+    pub fn for_bundle(bundle: &crate::store::ReplayBundle) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bundle.bundle.as_bytes());
+        Self {
+            available: true,
+            format: Some(bundle.replay_format),
+            sha256: Some(digest.iter().map(|b| format!("{b:02x}")).collect()),
+            bytes: Some(bundle.bundle.len() as u64),
+        }
+    }
+}
+
+/// `PUT /internal/v1/history/{local_ref}`, staged with [`crate::StoreTx::report_history`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryReport {
+    pub schema: u32,
+    #[serde(
+        default,
+        with = "optional_timestamp",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub started_at: Option<i64>,
+    #[serde(with = "timestamp")]
+    pub ended_at: i64,
+    pub duration_secs: u64,
+    pub moves: u64,
+    pub end: HistoryEnd,
+    pub rated: bool,
+    #[serde(default)]
+    pub pool: String,
+    #[serde(default)]
+    pub variant: String,
+    pub rules_version: String,
+    #[serde(default)]
+    pub engine_build: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_order: Option<ScoreOrder>,
+    pub seats: Vec<HistorySeat>,
+    /// Typed per-game JSON object, at most 16 KiB serialized.
+    #[serde(default)]
+    pub metadata: Value,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub facets: Map<String, Value>,
+    pub replay: ReplayRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

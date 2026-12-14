@@ -627,6 +627,7 @@ async fn attach_identity(
                 .await?;
             account.kind = "full".into();
         }
+        crate::history::method_activity(tx, id, &flow.op, provider).await?;
     }
     Ok(account)
 }

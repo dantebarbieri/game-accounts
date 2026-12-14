@@ -80,7 +80,7 @@ pub fn valid_symbol(symbol: &str) -> bool {
         .contains(&symbol)
 }
 
-async fn profile_value(state: &AppState, id: Uuid) -> ApiResult<Value> {
+async fn profile_value(state: &AppState, id: Uuid, own: bool) -> ApiResult<Value> {
     let row =
         sqlx::query("SELECT id,kind,name::text,flag,status,created_at FROM accounts WHERE id=$1")
             .bind(id)
@@ -104,7 +104,12 @@ async fn profile_value(state: &AppState, id: Uuid) -> ApiResult<Value> {
     let bot=sqlx::query("SELECT strategy,strategy_version,description FROM bot_profiles WHERE account_id=$1")
         .bind(id).fetch_optional(&state.db).await?.map(|r|json!({"strategy":r.get::<String,_>("strategy"),"strategy_version":r.get::<String,_>("strategy_version"),"description":r.get::<String,_>("description")}));
     let stats:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('game',game_id,'key',key,'value',value) FROM game_stats WHERE account_id=$1").bind(id).fetch_all(&state.db).await?;
-    let recent:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('game',m.game_id,'local_ref',m.local_ref,'status',m.status,'replay_url',g.origin||'/api/replays/'||m.local_ref::text) FROM matches m JOIN games g ON g.id=m.game_id WHERE m.status='finished' AND EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=m.id AND p.account_id=$1) ORDER BY m.opened_at DESC LIMIT 20").bind(id).fetch_all(&state.db).await?;
+    // Game history is private; only the owner's own profile lists recent games.
+    let recent: Vec<Value> = if own {
+        sqlx::query_scalar("SELECT jsonb_build_object('game',m.game_id,'local_ref',m.local_ref,'status',m.status,'replay_url',g.origin||'/replay/'||m.local_ref::text) FROM matches m JOIN games g ON g.id=m.game_id WHERE m.status='finished' AND EXISTS(SELECT 1 FROM match_players p WHERE p.match_id=m.id AND p.account_id=$1) ORDER BY m.opened_at DESC LIMIT 20").bind(id).fetch_all(&state.db).await?
+    } else {
+        Vec::new()
+    };
     Ok(
         json!({"id":id,"kind":row.get::<String,_>("kind"),"name":if deleted{"Deleted player".to_string()}else{row.get::<String,_>("name")},
         "flag":if deleted{None}else{row.get::<Option<String>,_>("flag")},"ratings":ratings,"bot":bot,"stats":stats,"recent_games":recent}),
@@ -115,12 +120,12 @@ pub async fn profile(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    actor(&state, &headers).await?;
-    Ok(Json(profile_value(&state, id).await?))
+    let me = actor(&state, &headers).await?;
+    Ok(Json(profile_value(&state, id, me == id).await?))
 }
 pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
-    Ok(Json(profile_value(&state, id).await?))
+    Ok(Json(profile_value(&state, id, true).await?))
 }
 #[derive(Deserialize)]
 pub struct UpdateProfile {
@@ -195,6 +200,15 @@ pub async fn update_me(
             }
             return Err(e.into());
         }
+        crate::history::activity(
+            &mut tx,
+            id,
+            "name_changed",
+            None,
+            None,
+            json!({"from":row.get::<String,_>("name"),"to":name}),
+        )
+        .await?;
     }
     if let Some(flag) = &body.flag {
         sqlx::query("UPDATE accounts SET flag=NULLIF($2,'') WHERE id=$1")
@@ -215,7 +229,7 @@ pub async fn update_me(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Json(profile_value(&state, id).await?))
+    Ok(Json(profile_value(&state, id, true).await?))
 }
 pub async fn friends(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
@@ -261,7 +275,27 @@ pub async fn friend_request(
         ));
     }
     let (a, b) = if id < to { (id, to) } else { (to, id) };
-    sqlx::query("INSERT INTO friendships(a,b,status,requested_by) VALUES($1,$2,'pending',$3) ON CONFLICT DO NOTHING").bind(a).bind(b).bind(id).execute(&mut *tx).await?;
+    let inserted = sqlx::query("INSERT INTO friendships(a,b,status,requested_by) VALUES($1,$2,'pending',$3) ON CONFLICT DO NOTHING").bind(a).bind(b).bind(id).execute(&mut *tx).await?.rows_affected() == 1;
+    if inserted {
+        crate::history::activity(
+            &mut tx,
+            id,
+            "friend_request_sent",
+            Some(to),
+            None,
+            json!({}),
+        )
+        .await?;
+        crate::history::activity(
+            &mut tx,
+            to,
+            "friend_request_received",
+            Some(id),
+            None,
+            json!({}),
+        )
+        .await?;
+    }
     sqlx::query("INSERT INTO events(account_id,kind,payload) VALUES($1,'friend_request',$2)")
         .bind(to)
         .bind(json!({"from":id}))
@@ -283,10 +317,28 @@ pub async fn accept_friend(
     lock_pair(&mut tx, id, other).await?;
     let changed=sqlx::query("UPDATE friendships SET status='accepted' WHERE a=$1 AND b=$2 AND requested_by<>$3 AND NOT EXISTS(SELECT 1 FROM blocks WHERE (blocker=$1 AND blocked=$2) OR (blocker=$2 AND blocked=$1))")
         .bind(a).bind(b).bind(id).execute(&mut *tx).await?.rows_affected();
-    tx.commit().await?;
     if changed == 0 {
         return Err(ApiError::not_found());
     }
+    crate::history::activity(
+        &mut tx,
+        id,
+        "friend_accepted",
+        Some(other),
+        None,
+        json!({"by":id}),
+    )
+    .await?;
+    crate::history::activity(
+        &mut tx,
+        other,
+        "friend_accepted",
+        Some(id),
+        None,
+        json!({"by":id}),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 pub async fn remove_friend(
@@ -296,11 +348,27 @@ pub async fn remove_friend(
 ) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
     let (a, b) = if id < other { (id, other) } else { (other, id) };
-    sqlx::query("DELETE FROM friendships WHERE a=$1 AND b=$2")
-        .bind(a)
-        .bind(b)
-        .execute(&state.db)
-        .await?;
+    let mut tx = state.db.begin().await?;
+    lock_pair(&mut tx, id, other).await?;
+    let removed =
+        sqlx::query("DELETE FROM friendships WHERE a=$1 AND b=$2 RETURNING status,requested_by")
+            .bind(a)
+            .bind(b)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(row) = removed {
+        // Only the actor sees this; a declined requester is not told.
+        let kind = match (
+            row.get::<String, _>("status").as_str(),
+            row.get::<Uuid, _>("requested_by") == id,
+        ) {
+            ("pending", true) => "friend_request_canceled",
+            ("pending", false) => "friend_declined",
+            _ => "friend_removed",
+        };
+        crate::history::activity(&mut tx, id, kind, Some(other), None, json!({})).await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 pub async fn block(
@@ -317,11 +385,17 @@ pub async fn block(
     let mut tx = state.db.begin().await?;
     let (a, b) = if id < other { (id, other) } else { (other, id) };
     lock_pair(&mut tx, id, other).await?;
-    sqlx::query("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING")
-        .bind(id)
-        .bind(other)
-        .execute(&mut *tx)
-        .await?;
+    let blocked_now =
+        sqlx::query("INSERT INTO blocks(blocker,blocked) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .bind(other)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+    if blocked_now {
+        crate::history::activity(&mut tx, id, "blocked", Some(other), None, json!({})).await?;
+    }
     sqlx::query("DELETE FROM friendships WHERE a=$1 AND b=$2")
         .bind(a)
         .bind(b)
@@ -350,11 +424,17 @@ pub async fn unblock(
     Path(other): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
-    sqlx::query("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2")
+    let mut tx = state.db.begin().await?;
+    let removed = sqlx::query("DELETE FROM blocks WHERE blocker=$1 AND blocked=$2")
         .bind(id)
         .bind(other)
-        .execute(&state.db)
-        .await?;
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if removed > 0 {
+        crate::history::activity(&mut tx, id, "unblocked", Some(other), None, json!({})).await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
@@ -446,10 +526,12 @@ pub async fn my_games(State(state): State<AppState>, headers: HeaderMap) -> ApiR
 }
 pub async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
-    let profile = profile_value(&state, id).await?;
+    let profile = profile_value(&state, id, true).await?;
     let matches:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('local_ref',m.local_ref,'game',m.game_id,'pool',m.pool,'payload',r.payload) FROM matches m JOIN match_players p ON p.match_id=m.id LEFT JOIN match_results r ON r.match_id=m.id WHERE p.account_id=$1").bind(id).fetch_all(&state.db).await?;
+    let mut conn = state.db.acquire().await?;
+    let (history, activity) = crate::history::export(&mut conn, id).await?;
     Ok(Json(
-        json!({"profile":profile,"matches":matches,"backup_retention_days":28}),
+        json!({"profile":profile,"matches":matches,"history":history,"activity":activity,"backup_retention_days":28}),
     ))
 }
 

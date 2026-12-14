@@ -153,6 +153,7 @@ pub async fn signout_all(
     let id = crate::social::actor(&state, &headers).await?;
     let mut tx = state.db.begin().await?;
     revoke_all(&mut tx, id).await?;
+    crate::history::activity(&mut tx, id, "signed_out_everywhere", None, None, json!({})).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -169,6 +170,7 @@ pub async fn delete_account(
     }
     let mut tx = state.db.begin().await?;
     revoke_all(&mut tx, id).await?;
+    crate::history::forget(&mut tx, id).await?;
     for query in [
         "DELETE FROM oauth_identities WHERE account_id=$1",
         "DELETE FROM passkeys WHERE account_id=$1",

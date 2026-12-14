@@ -1,0 +1,50 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from "vitest";
+// @ts-expect-error The accounts page module is plain JavaScript.
+import { activityText, historyParams, renderHistoryItem } from "../../../server/static/history.js";
+
+const item = (over: Record<string, unknown> = {}) => ({
+  id: "h1", game: "skyjo", game_name: "Skyjo", local_ref: "r1", ended_at: "2026-02-01T12:00:00Z",
+  result: "win", end: "opponent_forfeit", game_end: "completed", place: 1, score: 37, scores: { total: 37, rounds: 6 },
+  score_order: "asc", rated: false, duration_secs: 1260, variant: "", facets: {}, seat: 0,
+  players: [
+    { seat: 0, kind: "full", name: "Me", account_id: "a", bot_strategy: null, bot_difficulty: null, result: "win", place: 1, end: "opponent_forfeit", score: 37, scores: {}, side: null },
+    { seat: 1, kind: "bot", name: "Greedy-SK", account_id: "b", bot_strategy: "Greedy", bot_difficulty: "hard", result: "loss", place: 2, end: "completed", score: 80, scores: {}, side: null },
+    { seat: 2, kind: "anonymous", name: "<img src=x onerror=alert(1)>", account_id: null, bot_strategy: null, bot_difficulty: null, result: "loss", place: 3, end: "forfeit", score: null, scores: {}, side: null }
+  ],
+  replay_url: "https://skyjo.example.test/replay/r1", replay: { available: true }, ...over
+});
+
+describe("accounts history page", () => {
+  it("describes activity without telling requesters about declines", () => {
+    expect(activityText({ kind: "friend_declined", other: { id: "x", name: "Ann" }, payload: {} })).toBe("You declined Ann's friend request.");
+    expect(activityText({ kind: "friend_accepted", other: { id: "x", name: "Ann" }, payload: { by: "x" } })).toBe("Ann accepted your friend request.");
+    expect(activityText({ kind: "game_finished", game_name: "Sorry!", payload: { result: "loss", place: 3, seats: 4, end: "completed" } })).toBe("You lost a game of Sorry! (3rd of 4).");
+    expect(activityText({ kind: "game_finished", game_name: "Pandemic", payload: { result: "none", end: "abandoned" } })).toBe("Your Pandemic game was abandoned.");
+  });
+  it("renders untrusted names as text and links replays", () => {
+    const li = renderHistoryItem(item()) as HTMLElement;
+    expect(li.querySelector("img")).toBeNull();
+    expect(li.textContent).toContain("vs Greedy-SK (hard), <img src=x onerror=alert(1)>");
+    expect(li.textContent).toContain("Score 37 (lower is better)");
+    expect(li.textContent).toContain("OPPONENT FORFEITED");
+    expect(li.querySelector("a")?.getAttribute("href")).toBe("https://skyjo.example.test/replay/r1");
+    expect(li.querySelector("a")?.getAttribute("rel")).toBe("noopener");
+    const missing = renderHistoryItem(item({ replay_url: null, replay: { available: false } })) as HTMLElement;
+    expect(missing.querySelector("a")).toBeNull();
+    expect(missing.textContent).toContain("Replay unavailable");
+  });
+  it("serializes the filter form to the server query", () => {
+    document.body.innerHTML = `<form><select name="game"><option value="pandemic" selected></option></select>
+      <select name="vs"><option value="any" selected></option></select><input name="from" value="2026-02-01T00:00">
+      <select name="sort"><option value="score:desc" selected></option></select><input name="smax.outbreaks" value="3"><input name="f.difficulty" value=""></form>`;
+    const params = historyParams(document.querySelector("form"));
+    expect(params.get("game")).toBe("pandemic");
+    expect(params.has("vs")).toBe(false);
+    expect(params.get("from")).toBe(new Date("2026-02-01T00:00").toISOString());
+    expect(params.get("sort")).toBe("score");
+    expect(params.get("order")).toBe("desc");
+    expect(params.get("smax.outbreaks")).toBe("3");
+    expect(params.has("f.difficulty")).toBe(false);
+  });
+});
