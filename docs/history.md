@@ -228,3 +228,43 @@ it for reporting.
 
 Rolling back Accounts leaves the new tables unused. Rolling back a game just
 stops its reports; derived history continues for rated or all-account games.
+
+## Known gaps and follow-ups
+
+Tracked as GitHub issues in each repository (label `follow-up`).
+
+- **Accounts (`game-accounts`)**
+  - The `/history` page and the settings activity card were checked by unit
+    tests only, never in a browser against the dev stack; verify visually
+    after deploy.
+  - No backfill of matches finished before this release: deliberately
+    deferred, since there are few of them.
+  - Friend-visible history (results only, opt-in, off by default) is a
+    possible later feature. It is not built.
+  - The `/v1/me/history/filters` aggregation scans the owner's entries. That
+    is fine at current volumes; cache it if histories grow large.
+- **Skyjo**
+  - Matchmade seats are reported as `full` before the player connects, so a
+    guest cannot be distinguished yet. Accounts downgrades unknown or guest ids
+    and ignores reports without a saved account. A clean fix sends the
+    seat's account kind in the room request.
+  - Abandoned and unrecoverable games have no replay bundle, and their
+    reports carry no scores.
+  - A casual disconnect that a bot takes over is not counted as a forfeit;
+    only forfeits recorded on the rated ledger are.
+- **Pandemic**
+  - Abandoned (unrecoverable) reports carry no scores or roles.
+  - Rooms saved before this release lack the per-seat guest flag (Accounts
+    downgrades guests).
+  - Bundles from a newer build keep the "newer version" wording.
+- **Stratego (`field-tactics-game`)**
+  - There is still no `game-admin export-replays`, `check-compat` or `drain`,
+    so deploys only quiesce.
+  - Abandoned games have no replay bundle.
+  - Draws and anonymous seats are covered by unit tests only.
+- **Sorry**
+  - The README references a frontend `replay-check` that does not exist.
+  - Bot strategy versions are not tracked (`bot.version` is empty).
+  - Unrecoverable-at-restart reports are exercised but not asserted by a test.
+- **All games:** confirm in production that the web server's SPA fallback
+  serves `/replay/<local_ref>`.
