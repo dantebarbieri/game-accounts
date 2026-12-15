@@ -179,6 +179,95 @@ tx.commit().await?;
 `getHistoryEntry`, `getHistoryFilters` and `historyQuery`. Games do not need
 it for reporting.
 
+## Browser-played games (local games against the computer)
+
+Some games run single-player games entirely in the browser (the engine and bot
+run in a worker, as with Stratego `/play`). The game server never sees them,
+so the browser submits the finished game to **its own game server**. That
+server verifies it by replaying it with the same engine, then stores and
+reports it through the normal internal API above. Accounts' API is
+unchanged; games never post history to Accounts from the browser.
+
+Scope:
+
+- Recorded: finished local games between one signed-in **full** account and
+  computer opponents, including the human resigning (`forfeit`).
+- Not recorded: guests or logged-out players; pass-and-play (several people
+  on one device, so the signed-in person's side is unknown); games closed
+  before they end (no abandoned local games).
+
+### Game server endpoint: `POST /api/history/local`
+
+This is same-origin on the game. It needs `Authorization: Bearer <game token>`,
+from `getToken("game")`. The body is JSON, at most 1 MiB.
+
+```json
+{
+  "schema": 1,
+  "client_game_id": "uuid v4 created in the browser when the game starts",
+  "rules_rev": 2,
+  "engine_build": "build string of the WASM engine that played it",
+  "started_at": "RFC 3339",
+  "ended_at": "RFC 3339",
+  "human_seat": 0,
+  "record": { "...": "game-specific complete record: config, seed, setups, actions" }
+}
+```
+
+Server behavior:
+
+1. **Authentication**
+   - No or invalid token: `401`.
+   - A guest's token: `200 {"status":"ignored"}`, and nothing is stored.
+2. **Identity and idempotency**
+   - `local_ref = UUIDv5(9d3b5c1e-2f4a-4b8e-9a61-6c0d7e2f4a10, "<game_id>:<account_id>:<client_game_id>")`.
+   - Resubmitting the same body returns
+     `200 {"status":"duplicate","local_ref","replay_url"}`.
+   - A different body for the same `local_ref` returns `409`.
+3. **Verification:** replay `record` from its seed and config with the
+   server's engine, checking every action for legality. The game must have
+   reached a terminal state, or ended with the human seat resigning. Failures:
+   - `422 {"error":"invalid_record"}` for an illegal, incomplete or
+     inconsistent record.
+   - `422 {"error":"unsupported_rules"}` when this server cannot replay
+     `rules_rev`.
+   - The computer's moves are checked for legality only. They are not
+     re-derived, so a player can only falsify their own casual history.
+4. **Storage:** in one transaction, store the game like a finished server
+   game (room, actions, replay bundle) and stage `report_history`:
+   - The human seat is `kind: full` with the account. The computer seats are
+     `kind: bot` with the bot account id (from `/internal/v1/bots`), strategy
+     and difficulty.
+   - `rated: false`.
+   - `pool` is the game's casual pool.
+   - Facet `"mode": "local"`.
+   - `replay` is `ReplayRef::for_bundle`.
+   - Other fields follow the normal semantics.
+5. **Response:** `200 {"status":"stored","local_ref","replay_url":"/replay/<local_ref>"}`.
+   Replay access follows the normal participant rule; the submitter is the
+   only account.
+6. **Timestamps:** the client clock is untrusted. Clamp `ended_at` to the
+   server's receive time. Use `started_at` only if it is earlier than
+   `ended_at` and no more than 7 days before it; otherwise use `ended_at` minus
+   the summed think time, or `ended_at`. `duration_secs` is derived from these.
+7. **Rate limit:** at most 120 submissions per account per hour; beyond that,
+   `429`.
+
+Browser behavior:
+
+- When a local game ends and the player is signed in with a full account,
+  save the submission in `localStorage` (keyed by `client_game_id`) **before**
+  sending it.
+- Send it in the background, never blocking or delaying the result screen.
+- Remove it after a `2xx`, `409` or `422`. Keep it and retry on network errors
+  or `5xx`/`429`: on the next page load, on `online`, and on
+  `visibilitychange`, with backoff.
+- On `401`, refresh the token once; if it still fails, keep the submission
+  until the next sign-in.
+- Retain at most 50 queued submissions (drop the oldest).
+- After `stored`/`duplicate`, show a quiet "Saved to your history" link to
+  the replay.
+
 ## Replay deep link (each game implements this)
 
 - Accounts links to `{game origin}/replay/{local_ref}` when
