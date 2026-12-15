@@ -195,6 +195,13 @@ Scope:
 - Not recorded: guests or logged-out players; pass-and-play (several people
   on one device, so the signed-in person's side is unknown); games closed
   before they end (no abandoned local games).
+- Exception, co-op Pandemic: every seat shares the team result, so a local
+  game with several person-controlled seats **is** recorded. Typically one
+  person plays several roles, though it can also be people sharing the
+  device. The signed-in account is credited on `human_seat`. The other
+  person-controlled seats are reported as `kind: anonymous` with their role
+  as `display_name`. Computer teammates stay `bot`. The report adds facet
+  `"humans_on_device": <count>`.
 
 ### Game server endpoint: `POST /api/history/local`
 
