@@ -2,6 +2,8 @@ const games = {
   pandemic: "https://pandemic.danteb.com",
   sorry: "https://sorry.danteb.com",
   skyjo: "https://skyjo.danteb.com",
+  fivecrowns: "https://fivecrowns.danteb.com",
+  flip7: "https://flip7.danteb.com",
   stratego: "https://stratego.danteb.com"
 };
 self.addEventListener("push", event => {

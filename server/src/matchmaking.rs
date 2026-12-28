@@ -35,6 +35,14 @@ pub async fn enqueue(
         ]
         .contains(&partition.pool.as_str()),
         "skyjo" => ["skyjo:ffa", "skyjo:casual"].contains(&partition.pool.as_str()),
+        "fivecrowns" => [
+            "fivecrowns:ffa",
+            "fivecrowns:casual",
+            "fivecrowns:janet-ffa",
+            "fivecrowns:janet-casual",
+        ]
+        .contains(&partition.pool.as_str()),
+        "flip7" => ["flip7:ffa", "flip7:casual"].contains(&partition.pool.as_str()),
         "sorry" => {
             ["sorry:ffa4-playout", "sorry:casual-playout"].contains(&partition.pool.as_str())
         }
@@ -44,7 +52,13 @@ pub async fn enqueue(
         || partition.rated
             != matches!(
                 partition.pool.as_str(),
-                "stratego:1v1" | "fieldtactics:1v1" | "skyjo:ffa" | "sorry:ffa4-playout"
+                "stratego:1v1"
+                    | "fieldtactics:1v1"
+                    | "skyjo:ffa"
+                    | "fivecrowns:ffa"
+                    | "fivecrowns:janet-ffa"
+                    | "flip7:ffa"
+                    | "sorry:ffa4-playout"
             )
     {
         return Err(ApiError::bad("invalid_queue"));
@@ -273,7 +287,7 @@ pub async fn tick(state: &AppState) -> ApiResult<()> {
         }
         let target = if entry.partition.game == "sorry" {
             4
-        } else if entry.partition.game == "skyjo" {
+        } else if ["skyjo", "fivecrowns", "flip7"].contains(&entry.partition.game.as_str()) {
             let wait = (now - entry.joined).num_seconds();
             if wait >= 60 {
                 2

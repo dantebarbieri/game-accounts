@@ -243,8 +243,7 @@ pub fn compatible(a: &Entry, b: &Entry, now: DateTime<Utc>) -> bool {
     if !a.partition.rated && wait >= 90 {
         return true;
     }
-    let window = if a.partition.pool.starts_with("skyjo:") || a.partition.pool.starts_with("sorry:")
-    {
+    let window = if ["skyjo", "fivecrowns", "flip7", "sorry"].contains(&a.partition.game.as_str()) {
         200.0 + 50.0 * (wait / 10) as f64
     } else {
         (100.0_f64.max(2.0 * a.deviation.max(b.deviation)) + 50.0 * (wait / 10) as f64).min(600.0)

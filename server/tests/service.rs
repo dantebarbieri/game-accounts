@@ -23,12 +23,16 @@ use uuid::Uuid;
 
 const CREDENTIAL: &str = "test-game-credential-256-bit-value";
 const OTHER: &str = "other-game-credential-256-bit-value";
+const FIVE_CROWNS: &str = "fivecrowns-test-credential-256-bit-value";
+const FLIP7: &str = "flip7-test-credential-256-bit-value";
 
 async fn setup(db: PgPool) -> AppState {
     for (id, credential) in [
         ("stratego", CREDENTIAL),
         ("sorry", OTHER),
         ("pandemic", "pandemic-test-credential-256-bit-value"),
+        ("fivecrowns", FIVE_CROWNS),
+        ("flip7", FLIP7),
     ] {
         sqlx::query(
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$1,$2,$3)",
@@ -415,6 +419,12 @@ async fn bot_seats_are_casual_in_every_pool_including_old_pandemic_opens(db: PgP
             "skyjo:casual",
             3,
         ),
+        ("fivecrowns", FIVE_CROWNS, "fivecrowns:ffa", 7),
+        ("fivecrowns", FIVE_CROWNS, "fivecrowns:casual", 3),
+        ("fivecrowns", FIVE_CROWNS, "fivecrowns:janet-ffa", 7),
+        ("fivecrowns", FIVE_CROWNS, "fivecrowns:janet-casual", 3),
+        ("flip7", FLIP7, "flip7:ffa", 8),
+        ("flip7", FLIP7, "flip7:casual", 3),
         ("sorry", OTHER, "sorry:ffa4-playout", 4),
         ("sorry", OTHER, "sorry:casual-playout", 4),
         (
@@ -1182,4 +1192,138 @@ async fn abandon_preserves_sorry_locked_places_and_forfeit_loss(db: PgPool) {
         payload["placements"],
         json!([{"seat":0,"place":1},{"seat":1,"place":2},{"seat":2,"place":4},{"seat":3,"place":3}])
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn five_crowns_and_flip_7_queue_and_rate_in_separate_pools(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let internal = http::internal_routes().with_state(state.clone());
+    let mut ids = Vec::new();
+    let mut tokens = Vec::new();
+    for _ in 0..4 {
+        let id = account(&state).await;
+        tokens.push(bearer(&state, id).await);
+        ids.push(id);
+    }
+    let pools = [
+        ("fivecrowns", FIVE_CROWNS, "standard", "fivecrowns:ffa"),
+        ("fivecrowns", FIVE_CROWNS, "janet", "fivecrowns:janet-ffa"),
+        ("flip7", FLIP7, "standard", "flip7:ffa"),
+    ];
+    for (index, (game, credential, variant, pool)) in pools.into_iter().enumerate() {
+        for token in &tokens {
+            let queued = call(
+                public.clone(),
+                "POST",
+                "/v1/matchmaking/queue",
+                json!({"game":game,"pool":pool,"variant":variant,"rated":true,"rules_version":"1"}),
+                token,
+            )
+            .await;
+            assert_eq!(queued.0, StatusCode::OK, "{pool}: {}", queued.1);
+        }
+        accounts_server::matchmaking::tick(&state).await.unwrap();
+        let request = *state
+            .queue
+            .lock()
+            .await
+            .requests
+            .iter()
+            .find(|(_, r)| r.partition.pool == pool)
+            .unwrap()
+            .0;
+        for token in &tokens {
+            let path = format!("/v1/matchmaking/requests/{request}/accept");
+            assert_eq!(
+                call(public.clone(), "POST", &path, json!({}), token)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+        state
+            .queue
+            .lock()
+            .await
+            .created(request, game, "ROOM", Utc::now())
+            .unwrap();
+        let path = format!("/internal/v1/matches/{}", Uuid::new_v4());
+        let mut body = open_body(&ids);
+        body["pool"] = json!(pool);
+        body["variant"] = json!(variant);
+        body["source"] = json!("queue");
+        body["rated"] = json!(true);
+        body["request_id"] = json!(request);
+        body["room_code"] = json!("ROOM");
+        let opened = call(internal.clone(), "PUT", &path, body, credential).await;
+        assert_eq!(opened.0, StatusCode::OK, "{pool}: {}", opened.1);
+        assert_eq!(opened.1["rated_at_open"], true, "{pool}");
+        // The first two seats share the win.
+        let result = call(
+            internal.clone(),
+            "POST",
+            &format!("{path}/result"),
+            json!({"placements":Vec::from([1,1,3,4]).iter().enumerate().map(|(seat,place)|json!({"seat":seat,"place":place})).collect::<Vec<_>>(),
+                "ended_at":Utc::now(),"duration_secs":900,"moves":200,"extra":{}}),
+            credential,
+        )
+        .await;
+        assert_eq!(result.0, StatusCode::OK, "{pool}: {}", result.1);
+        assert_eq!(result.1["rated"], true, "{pool}: {}", result.1);
+        let rated: Vec<String> =
+            sqlx::query_scalar("SELECT pool FROM ratings WHERE account_id=$1 ORDER BY pool")
+                .bind(ids[0])
+                .fetch_all(&state.db)
+                .await
+                .unwrap();
+        let mut expected: Vec<_> = pools[..=index].iter().map(|p| p.3).collect();
+        expected.sort_unstable();
+        assert_eq!(rated, expected);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn five_crowns_and_flip_7_reject_foreign_pools_and_extra_seats(db: PgPool) {
+    let state = setup(db).await;
+    let router = http::internal_routes().with_state(state.clone());
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        ids.push(account(&state).await);
+    }
+    for (credential, pool, seats, expected) in [
+        (FIVE_CROWNS, "fivecrowns:janet-casual", 7, StatusCode::OK),
+        (
+            FIVE_CROWNS,
+            "fivecrowns:casual",
+            8,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (FLIP7, "flip7:casual", 8, StatusCode::OK),
+        (
+            FLIP7,
+            "fivecrowns:casual",
+            4,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            FIVE_CROWNS,
+            "flip7:ffa",
+            4,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            FLIP7,
+            "flip7:janet-ffa",
+            4,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let mut body = open_body(&ids[..seats]);
+        body["pool"] = json!(pool);
+        let path = format!("/internal/v1/matches/{}", Uuid::new_v4());
+        let (status, value) = call(router.clone(), "PUT", &path, body, credential).await;
+        assert_eq!(status, expected, "{pool} with {seats} seats: {value}");
+    }
 }

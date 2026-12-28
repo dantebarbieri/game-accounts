@@ -77,8 +77,9 @@ Game configuration (credentials are random values of at least 256 bits):
 ]
 ```
 
-Also configure `sorry` and `skyjo` with their actual public origins before enabling
-those games. Origins must be exact HTTPS origins; they determine frame audience
+Also configure `sorry`, `skyjo`, `fivecrowns` and `flip7` with their actual public
+origins before enabling those games. Five Crowns rates its two rule sets apart:
+`fivecrowns:ffa` and `fivecrowns:janet-ffa`. Origins must be exact HTTPS origins; they determine frame audience
 and bearer-API CORS. Credentials are stored hashed in Postgres, and every internal
 operation is scoped to the credential's game. Never expose port 8081 through the
 reverse proxy. Mount the service on a dedicated internal network at its configured

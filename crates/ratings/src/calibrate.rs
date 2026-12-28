@@ -652,7 +652,11 @@ pub fn validate_import(
         "stratego:1v1" | "fieldtactics:1v1" | "stratego:corr" | "fieldtactics:corr" => {
             Model::Glicko2
         }
-        "skyjo:ffa" | "sorry:ffa4-playout" => Model::WengLin,
+        "skyjo:ffa"
+        | "fivecrowns:ffa"
+        | "fivecrowns:janet-ffa"
+        | "flip7:ffa"
+        | "sorry:ffa4-playout" => Model::WengLin,
         "pandemic:coop" => Model::Pandemic,
         _ => return invalid("unknown rating pool"),
     };

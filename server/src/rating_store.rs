@@ -116,7 +116,11 @@ fn model(pool: &str) -> ApiResult<Model> {
         "stratego:1v1" | "fieldtactics:1v1" | "stratego:corr" | "fieldtactics:corr" => {
             Ok(Model::Glicko2)
         }
-        "skyjo:ffa" | "sorry:ffa4-playout" => Ok(Model::WengLin),
+        "skyjo:ffa"
+        | "fivecrowns:ffa"
+        | "fivecrowns:janet-ffa"
+        | "flip7:ffa"
+        | "sorry:ffa4-playout" => Ok(Model::WengLin),
         "pandemic:coop" => Ok(Model::Pandemic),
         _ => Err(ApiError::bad("unknown_rating_pool")),
     }
@@ -593,6 +597,8 @@ fn game_id(pool: &str) -> ApiResult<&'static str> {
     match pool.split(':').next().unwrap_or("") {
         "stratego" | "fieldtactics" => Ok("stratego"),
         "skyjo" => Ok("skyjo"),
+        "fivecrowns" => Ok("fivecrowns"),
+        "flip7" => Ok("flip7"),
         "sorry" => Ok("sorry"),
         "pandemic" => Ok("pandemic"),
         _ => Err(ApiError::bad("unknown_rating_pool")),
@@ -601,7 +607,7 @@ fn game_id(pool: &str) -> ApiResult<&'static str> {
 
 /// Fail-closed deployment binding: import requires
 /// ACCOUNTS_ENGINE_BUILD_<GAME> and ACCOUNTS_RULES_VERSION_<GAME> environment
-/// variables (GAME is STRATEGO/SKYJO/SORRY/PANDEMIC). Opponent parameter IDs are
+/// variables (GAME is the upper-case game ID, such as SKYJO or FIVECROWNS). Opponent parameter IDs are
 /// `<difficulty>:<players>`; bot parameter IDs are manifest strategy IDs.
 pub async fn import_calibration(db: &PgPool, value: Value) -> ApiResult<()> {
     let file: CalibrationFile = serde_json::from_value(value.clone())

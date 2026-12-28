@@ -172,6 +172,9 @@ fn source_full_account_and_bot_rules_are_frozen_at_open() {
         (Pool::StrategoCorrespondence, 2),
         (Pool::FieldTacticsCorrespondence, 2),
         (Pool::Skyjo, 4),
+        (Pool::FiveCrowns, 4),
+        (Pool::FiveCrownsJanet, 4),
+        (Pool::Flip7, 4),
         (Pool::SorryPlayOut, 4),
         (Pool::Pandemic, 4),
     ] {
@@ -238,4 +241,19 @@ fn canonical_hash_sorts_nested_keys_but_preserves_array_order() {
         canonical_hash(&json!([1, 2])).unwrap(),
         canonical_hash(&json!([2, 1])).unwrap()
     );
+}
+
+#[test]
+fn card_game_seat_counts_match_their_tables() {
+    for (pool, most) in [
+        (Pool::Skyjo, 8),
+        (Pool::Flip7, 8),
+        (Pool::FiveCrowns, 7),
+        (Pool::FiveCrownsJanet, 7),
+    ] {
+        assert!(!pool.seat_count_valid(1));
+        assert!(pool.seat_count_valid(2));
+        assert!(pool.seat_count_valid(most));
+        assert!(!pool.seat_count_valid(most + 1));
+    }
 }
