@@ -26,45 +26,102 @@ async fn deliver_turn(
         if !inserted {
             continue;
         }
-        let result = crate::push::send(
-            &row.get::<String, _>("endpoint"),
-            &row.get::<String, _>("p256dh"),
-            &row.get::<String, _>("auth"),
+        send(
+            state,
             key,
-            &state.config.vapid_subject,
+            &row,
             &crate::push::Payload {
                 game: game.into(),
                 match_id: local.to_string(),
                 kind: crate::push::PushKind::YourTurn,
+                from: None,
             },
         )
-        .await;
-        match result {
-            Ok(status) if status.is_success() => {
-                sqlx::query(
-                    "UPDATE push_subscriptions SET failures=0,last_ok_at=now() WHERE id=$1",
-                )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Tell invited friends on the devices where they turned invite alerts on.
+pub async fn for_invites(state: &AppState, game: &str, from: &str, invites: &[(Uuid, Uuid)]) {
+    for (friend, invite) in invites {
+        if let Err(error) = deliver_invite(state, game, from, *friend, *invite).await {
+            tracing::error!(?error,%invite,"invite notification delivery failed");
+        }
+    }
+}
+async fn deliver_invite(
+    state: &AppState,
+    game: &str,
+    from: &str,
+    friend: Uuid,
+    invite: Uuid,
+) -> crate::error::ApiResult<()> {
+    let Some(key) = &state.config.vapid_key else {
+        return Ok(());
+    };
+    let rows = sqlx::query(
+        "SELECT id,endpoint,p256dh,auth FROM push_subscriptions WHERE account_id=$1 AND invites",
+    )
+    .bind(friend)
+    .fetch_all(&state.db)
+    .await?;
+    for row in rows {
+        send(
+            state,
+            key,
+            &row,
+            &crate::push::Payload {
+                game: game.into(),
+                match_id: invite.to_string(),
+                kind: crate::push::PushKind::Invite,
+                from: Some(from.into()),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn send(
+    state: &AppState,
+    key: &str,
+    row: &sqlx::postgres::PgRow,
+    payload: &crate::push::Payload,
+) -> crate::error::ApiResult<()> {
+    let id: Uuid = row.get("id");
+    let result = crate::push::send(
+        &row.get::<String, _>("endpoint"),
+        &row.get::<String, _>("p256dh"),
+        &row.get::<String, _>("auth"),
+        key,
+        &state.config.vapid_subject,
+        payload,
+    )
+    .await;
+    match result {
+        Ok(status) if status.is_success() => {
+            sqlx::query("UPDATE push_subscriptions SET failures=0,last_ok_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.db)
                 .await?;
-            }
-            Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
-                sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
-                    .bind(id)
-                    .execute(&state.db)
-                    .await?;
-            }
-            result => {
-                tracing::warn!(?result,subscription=%id,"push service delivery failed");
-                sqlx::query("UPDATE push_subscriptions SET failures=failures+1 WHERE id=$1")
-                    .bind(id)
-                    .execute(&state.db)
-                    .await?;
-                sqlx::query("DELETE FROM push_subscriptions WHERE id=$1 AND failures>=5")
-                    .bind(id)
-                    .execute(&state.db)
-                    .await?;
-            }
+        }
+        Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
+            sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+        }
+        result => {
+            tracing::warn!(?result,subscription=%id,"push service delivery failed");
+            sqlx::query("UPDATE push_subscriptions SET failures=failures+1 WHERE id=$1")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+            sqlx::query("DELETE FROM push_subscriptions WHERE id=$1 AND failures>=5")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
         }
     }
     Ok(())

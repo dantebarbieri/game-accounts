@@ -586,6 +586,7 @@ pub async fn party(
             ));
         }
     }
+    let mut sent = Vec::new();
     // Sorted ids keep the lock order stable between concurrent parties.
     for friend in to {
         human(&state, friend).await?;
@@ -620,8 +621,19 @@ pub async fn party(
             .bind(json!({"id":invite,"from":id,"game":body.game,"url":url,"expires_at":expires}))
             .execute(&mut *tx)
             .await?;
+        sent.push((friend, invite));
     }
+    let name: String = sqlx::query_scalar("SELECT name::text FROM accounts WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
+    if !sent.is_empty() {
+        // Push services can be slow; the host should not wait for them.
+        tokio::spawn(async move {
+            crate::push_delivery::for_invites(&state, &body.game, &name, &sent).await;
+        });
+    }
     Ok(Json(json!({"id":party,"url":url})))
 }
 pub async fn my_invites(

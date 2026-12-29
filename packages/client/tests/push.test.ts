@@ -2,16 +2,17 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 const script = readFileSync(new URL("../../../server/static/sw.js", import.meta.url), "utf8");
-function worker() {
+function worker(open: any[] = []) {
   const handlers: Record<string, (event: any) => void> = {};
   const shown: any[] = [], opened: string[] = [];
   runInNewContext(script, {
     URL,
     self: {
+      skipWaiting() {},
       addEventListener(type: string, handler: (event: any) => void) { handlers[type] = handler; },
       registration: { showNotification(title: string, options: unknown) { shown.push({ title, options }); return Promise.resolve(); } }
     },
-    clients: { openWindow(url: string) { opened.push(url); return Promise.resolve(); } }
+    clients: { matchAll: () => Promise.resolve(open), openWindow(url: string) { opened.push(url); return Promise.resolve(); } }
   });
   return { handlers, shown, opened };
 }
@@ -26,6 +27,22 @@ describe("accounts push worker", () => {
     handlers.push({ data: { json: () => ({ game: "stratego", match: "../evil", kind: "your_turn" }) }, waitUntil() {} });
     handlers.push({ data: { json: () => { throw new Error("malformed"); } }, waitUntil() {} });
     expect(shown).toHaveLength(1);
+  });
+  it("says who sent an invite and opens the games page", async () => {
+    const { handlers, shown, opened } = worker();
+    const push = (extra: object) => handlers.push({ data: { json: () => ({ game: "sorry", match: "i-1", kind: "invite", from: "Dante", ...extra }) }, waitUntil() {} });
+    push({});
+    expect(shown).toMatchObject([{ title: "Dante invited you to Sorry!", options: { body: "Tap to join.", data: { invite: true } } }]);
+    push({ from: "Win a prize at evil.test" }); push({ from: undefined });
+    expect(shown).toHaveLength(1);
+    let done: Promise<unknown> = Promise.resolve();
+    const click = (target: typeof handlers) => { target.notificationclick({ notification: { close() {}, data: shown[0].options.data }, waitUntil(value: Promise<unknown>) { done = value; } }); return done; };
+    await click(handlers);
+    expect(opened).toEqual(["/"]);
+    let focused = 0;
+    const second = worker([{ url: "https://accounts.danteb.com/settings" }, { url: "https://accounts.danteb.com/", focus() { focused++; } }]);
+    await click(second.handlers);
+    expect([focused, second.opened.length]).toEqual([1, 0]);
   });
   it("does not navigate to untrusted origins, credentials or paths", () => {
     const { handlers, opened } = worker();

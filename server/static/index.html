@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Play games with friends</title><link rel="stylesheet" href="/static/accounts.css?v=3">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Play games with friends</title><link rel="stylesheet" href="/static/accounts.css?v=4">
 <meta name="description" content="Skyjo, Sorry!, Five Crowns, Flip 7, Stratego and Pandemic. Play the computer or play with friends.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="danteb games">
@@ -14,6 +14,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="apple-mobile-web-app-title" content="Games">
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png"></head>
 <body>
 <header class="site-header"><a class="brand" href="/"><span aria-hidden="true">d.</span> games</a><nav class="site-nav"><a href="/">Games</a><a href="/history">History</a><a href="/settings">Account</a></nav></header>
@@ -30,6 +31,9 @@
   <article id="friends" class="card" hidden><h2>Friends</h2><p class="muted">Friends can invite each other to a game with one tap.</p><ul id="friend-list" class="feed"></ul>
     <div class="actions"><button id="friend-share" class="primary">Share my friend link</button></div>
     <form id="friend-add"><label for="friend-name">Or add someone by their display name</label><div class="inline-form"><input id="friend-name" name="name" required minlength="3" maxlength="20" autocomplete="off" autocapitalize="none"><button type="submit">Add</button></div></form></article>
+  <article id="alerts" class="card" hidden><h2 id="alerts-title">Get an alert when you're invited</h2><p id="alerts-text" class="muted"></p>
+    <ol id="alerts-steps" class="steps" hidden><li id="alerts-save"><a href="/settings">Save your account</a> with a passkey, so the icon can sign in as you.</li><li>In Safari, tap the <strong>Share</strong> button, then <strong>Add to Home Screen</strong>.</li><li>Open <strong>Games</strong> from your Home Screen and sign in.</li><li>Scroll down to this card and tap <strong>Turn on alerts</strong>.</li></ol>
+    <div class="actions"><a id="alerts-login" class="button primary" href="/login" hidden>Sign in</a><button id="alerts-enable" class="primary" hidden>Turn on alerts</button></div></article>
   <div id="recent" hidden><div class="section-heading"><h2>Recent games</h2><a class="text-link" href="/history">All game history</a></div><ol id="recent-games" class="history-list"></ol></div>
 </section>
 <section data-page="settings" hidden>
@@ -44,7 +48,7 @@
     </article>
     <article class="card"><h2>Sign-in &amp; security</h2><p id="methods-help" class="muted">Use your device's fingerprint, face or PIN. Your biometric data never leaves your device.</p><ul id="methods" class="method-list"></ul><div id="saved-method-actions" class="actions" hidden><button data-passkey="authenticate">Verify with a passkey</button><button data-passkey="register">Add another passkey</button></div><div class="actions providers" hidden><button data-provider="discord" hidden>Link Discord</button><button data-provider="github" hidden>Link GitHub</button><button data-provider="google" hidden>Link Google</button></div><p id="reauth-help" class="hint" hidden>Verify within five minutes before adding or removing a method. Your last sign-in method cannot be removed.</p><a href="/claim/skyjo" class="text-link">Have an old Skyjo account?</a></article>
   </div>
-  <article class="card"><div class="section-heading"><div><h2>Turn reminders</h2><p class="muted">Choose the games that can notify this device when it is your turn.</p></div><span class="badge">OPTIONAL</span></div><fieldset id="push-games"><legend class="sr-only">Games for turn reminders</legend><div id="game-toggles" class="game-toggles"></div></fieldset><p id="push-help" class="hint">Notifications are encrypted and managed separately on each device.</p><div class="actions"><button id="push-enable" class="primary">Enable selected reminders</button><button id="push-disable">Disable on this device</button></div></article>
+  <article class="card"><div class="section-heading"><div><h2>Alerts</h2><p class="muted">Choose what can notify this device.</p></div><span class="badge">OPTIONAL</span></div><label class="game-toggle"><input id="push-invites" type="checkbox" checked><span>Friends inviting me to a game</span></label><h3>When it is my turn in</h3><fieldset id="push-games"><legend class="sr-only">Games for turn reminders</legend><div id="game-toggles" class="game-toggles"></div></fieldset><p id="push-help" class="hint">Notifications are encrypted and managed separately on each device.</p><div class="actions"><button id="push-enable" class="primary">Turn on selected alerts</button><button id="push-disable">Turn off on this device</button></div></article>
   <article class="card"><div class="section-heading"><div><h2>Recent activity</h2><p class="muted">Friends, finished games and account changes. Only you can see this.</p></div><a class="text-link" href="/history">All game history</a></div><ol id="activity" class="feed" aria-live="polite"></ol><p id="activity-empty" class="hint" hidden>Nothing yet. Add a friend or finish a game while signed in.</p><button id="activity-more" hidden>Show older activity</button></article>
   <article class="card"><h2>Your data &amp; session</h2><div class="actions"><button id="export">Download your data</button><button id="logout">Sign out</button><button id="logout-all">Sign out everywhere</button></div><div class="danger-zone"><div><h3>Delete account</h3><p class="hint">Permanently remove your profile and sign-in methods. Finished games retain an anonymous reference. Backups may retain data for up to 28 days.</p></div><button id="delete-account" class="danger">Delete account</button></div></article>
 </section>
@@ -94,5 +98,5 @@
   <div id="together-wait" hidden><p id="together-wait-text"></p><div class="actions"><button id="together-cancel">Stop looking</button><a id="together-solo" class="button">Play the computer instead</a></div></div>
 </dialog>
 </main><footer>One account for Stratego, Skyjo, Five Crowns, Flip 7, Sorry! &amp; Pandemic. <span>No email or provider pictures stored.</span></footer>
-<script type="module" src="/static/accounts.js?v=4"></script>
+<script type="module" src="/static/accounts.js?v=5"></script>
 </body></html>

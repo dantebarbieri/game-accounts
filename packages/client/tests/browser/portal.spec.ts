@@ -72,7 +72,9 @@ test("shared links have a preview and every referenced asset exists", async ({ p
   const image = await page.locator('meta[property="og:image"]').getAttribute("content");
   expect(image).toMatch(/^https:\/\//);
   for (const property of ["og:title", "og:description"]) await expect(page.locator(`meta[property="${property}"]`)).toHaveAttribute("content", /.+/);
-  const assets = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll(links => links.map(link => link.getAttribute("href")!));
+  const assets = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]').evaluateAll(links => links.map(link => link.getAttribute("href")!));
+  const manifest = await (await request.get("http://localhost:4310/static/manifest.webmanifest")).json();
+  assets.push(...manifest.icons.map((icon: { src: string }) => icon.src));
   for (const path of [new URL(image!).pathname, ...assets]) expect((await request.get(`http://localhost:4310${path}`)).ok(), path).toBe(true);
 });
 
@@ -139,4 +141,50 @@ test("a friend link asks before adding", async ({ page }) => {
   await expect(page.getByRole("status").first()).toContainText("Friend request sent");
   expect(added).toEqual({ to: id });
   await expect(page).toHaveURL(`${accounts}/`);
+});
+
+const pushConfig = (page: Page) => page.route(`${accounts}/v1/config`, async route => {
+  const config = await (await route.fetch({ url: "http://localhost:4310/v1/config" })).json();
+  return route.fulfill({ json: { ...config, vapid_public_key: "AQID" } });
+});
+test("invite alerts can be turned on, even after another account used this browser", async ({ page }) => {
+  await pushConfig(page);
+  await page.addInitScript(() => {
+    let current: unknown = null, made = 0;
+    const manager = {
+      async getSubscription() { return current; },
+      async subscribe() { const endpoint = `https://push.test/${++made}`; return current = { toJSON: () => ({ endpoint, keys: { p256dh: "p", auth: "a" } }), async unsubscribe() { current = null; } }; }
+    };
+    const registration = { pushManager: manager };
+    const permission = { permission: "default", async requestPermission() { permission.permission = "granted"; } };
+    Object.defineProperty(window, "PushManager", { configurable: true, value: function () {} });
+    Object.defineProperty(window, "Notification", { configurable: true, value: permission });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { register: async () => registration, ready: Promise.resolve(registration), getRegistration: async () => registration } });
+  });
+  const sent: any[] = [];
+  await page.route(`${accounts}/v1/push/subscriptions`, route => {
+    sent.push(route.request().postDataJSON());
+    return sent.length === 1 ? route.fulfill({ status: 409, json: { error: "subscription_owned" } }) : route.fulfill({ json: { id: "s" } });
+  });
+  await page.goto(accounts);
+  await shot(page, "alerts-offer");
+  await page.getByRole("button", { name: "Turn on alerts" }).click();
+  await expect(page.locator("#alerts-title")).toHaveText("Invite alerts are on");
+  await expect(page.getByRole("button", { name: "Turn on alerts" })).toBeHidden();
+  expect(sent.map(value => value.endpoint)).toEqual(["https://push.test/1", "https://push.test/2"]);
+  expect(sent[1].invites).toBe(true);
+  // Turn reminders chosen in settings stay as they are.
+  expect(sent[1]).not.toHaveProperty("games");
+});
+test("an iPhone browser explains the Home Screen icon", async ({ page }) => {
+  await pushConfig(page);
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, "PushManager");
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" });
+  });
+  await page.goto(accounts);
+  await expect(page.locator("#alerts-steps")).toContainText("Add to Home Screen");
+  await expect(page.locator("#alerts-steps").getByRole("link", { name: "Save your account" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on alerts" })).toBeHidden();
+  await shot(page, "alerts-iphone");
 });
