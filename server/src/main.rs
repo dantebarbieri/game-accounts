@@ -3,7 +3,9 @@ use axum::http::{HeaderValue, Method, header};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
-use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
+use tower_http::{
+    cors::CorsLayer, services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer,
+};
 
 fn request_span(request: &axum::http::Request<axum::body::Body>) -> tracing::Span {
     tracing::info_span!("http_request",method=%request.method(),path=request.uri().path())
@@ -87,6 +89,11 @@ async fn main() -> anyhow::Result<()> {
         ))
         .nest_service("/static", ServeDir::new("server/static"))
         .fallback_service(ServeDir::new("server/static"))
+        // Without this, browsers guess a lifetime and mix old CSS with new HTML.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(TraceLayer::new_for_http().make_span_with(request_span));
     let internal = http::internal_routes()
         .with_state(state.clone())
