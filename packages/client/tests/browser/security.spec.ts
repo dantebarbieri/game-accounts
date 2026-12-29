@@ -413,7 +413,8 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
   await secondSession.send("WebAuthn.addCredential", { authenticatorId:secondAuthenticator.authenticatorId, credential:credentials[0] });
   await second.goto(`${accounts}/login`);
   await second.getByRole("button", { name:"Sign in with a passkey", exact:true }).click();
-  await expect(second).toHaveURL(`${accounts}/settings`);
+  await expect(second).toHaveURL(`${accounts}/`);
+  await second.goto(`${accounts}/settings`);
   await expect(second.locator("#account-kind")).toHaveText("SAVED ACCOUNT");
   await second.close();
 });
@@ -514,7 +515,7 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
           await page.setViewportSize({ width, height: 1000 });
           await page.goto(`${accounts}/settings`);
           await expect(page.locator("#identity")).toHaveText("Guest-test");
-          await expect(page.getByRole("checkbox")).toHaveCount(4);
+          await expect(page.getByRole("checkbox")).toHaveCount(6);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
             await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-settings-after-${colorScheme}-${width}.png`, fullPage: true });

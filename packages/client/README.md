@@ -126,7 +126,7 @@ No framework-specific wrapper is required.
 ## Accounts-origin assets / backend contract
 
 Serve `server/static/frame.html` at `/frame`, and the unified `index.html` at
-`/login`, `/settings`, `/claim/skyjo` and `/profiles/{id}`. Serve `sw.js` at `/sw.js`,
+`/` (the games portal), `/login`, `/history`, `/settings`, `/claim/skyjo` and `/profiles/{id}`. Serve `sw.js` at `/sw.js`,
 and JS/CSS at `/static/*`. Frame CSP must set exact game `frame-ancestors`,
 `script-src 'self'`, `connect-src 'self'`, and no inline scripts. Do not set COOP
 `same-origin` on `/frame`: that severs the popup opener. Do not put a sandbox

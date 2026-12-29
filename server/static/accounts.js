@@ -1,6 +1,7 @@
 import { formatAccountSymbol } from "./symbol.js";
 import { AccountsError, accountErrorMessage, fetchJson, notificationOperation } from "./errors.js";
 import { mountActivity, mountHistory } from "./history.js";
+import { mountPortal, renderGames } from "./portal.js";
 let token;
 let currentAccount;
 let profile;
@@ -13,11 +14,12 @@ const report = error => {
   tell(accountErrorMessage(error), "error");
   document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
 };
-const activePage = location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname === "/history" ? "history" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
+const activePage = location.pathname === "/" ? "home" : location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname === "/history" ? "history" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== activePage;
 });
-document.title = { settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
+document.title = { home: "Play", settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
+document.querySelector(`.site-nav a[href="${location.pathname}"]`)?.setAttribute("aria-current", "page");
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
@@ -86,7 +88,7 @@ async function passkey(register) {
   await loadAccount();
   if (activePage === "settings") await loadMethods();
   if (activePage === "claim" || activePage === "login") {
-    location.assign(returnTo() === location.origin ? "/settings" : returnTo());
+    location.assign(returnTo() !== location.origin ? returnTo() : activePage === "login" ? "/" : "/settings");
     return;
   }
   tell(register ? "Passkey saved. Your account is ready to use on your other devices." : "Identity verified. You can now update your sign-in methods.");
@@ -259,6 +261,7 @@ async function loadPublicProfile() {
 }
 const ready = (async () => {
   configuration = await fetchJson("/v1/config", { credentials: "omit", redirect: "error" });
+  if (activePage === "home") renderGames(configuration.game_options ?? []);
   for (const button of document.querySelectorAll("[data-provider]")) {
     button.hidden = !(configuration.providers ?? []).includes(button.dataset.provider);
   }
@@ -274,6 +277,7 @@ const ready = (async () => {
   const returnLink = document.getElementById("return-game");
   returnLink.hidden = returnTo() === location.origin; returnLink.href = returnTo(); returnLink.rel = "noreferrer";
   await loadAccount();
+  if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? []);
   if (activePage === "settings") {
     await loadMethods();
     await mountActivity(bearer);
