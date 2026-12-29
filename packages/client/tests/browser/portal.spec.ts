@@ -27,9 +27,15 @@ test("a guest can pick any game, continue one and find sign-in", async ({ page }
   for (const image of await page.locator(".game-tile img").all()) {
     expect(await image.evaluate((node: HTMLImageElement) => node.decode().then(() => node.naturalWidth > 0))).toBe(true);
   }
-  await page.setViewportSize({ width: 320, height: 700 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await shot(page, "guest");
+  // Fonts differ by device, so check a wide one too.
+  for (const font of ["", "Verdana, 'DejaVu Sans', sans-serif"]) {
+    await page.evaluate(value => { document.body.style.fontFamily = value; }, font);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 700 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
 });
 test("a saved player sees recent games", async ({ page }) => {
   await page.route(`${accounts}/v1/me`, route => route.fulfill({ json: { id: "a", name: "Mom", kind: "full", flag: "🌻" } }));
