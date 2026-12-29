@@ -535,6 +535,114 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
     ))
 }
 
+/// Invites from the portal hold a party id; invites from a game hold its room code.
+fn invite_url(origin: &str, code: &str) -> String {
+    let kind = if Uuid::parse_str(code).is_ok() {
+        "party"
+    } else {
+        "rooms"
+    };
+    format!("{origin}/{kind}/{code}")
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Party {
+    pub game: String,
+    #[serde(default)]
+    pub to: Vec<Uuid>,
+}
+/// Create a party link (docs/party-links.md) and invite friends to it.
+pub async fn party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Party>,
+) -> ApiResult<Json<Value>> {
+    let id = actor(&state, &headers).await?;
+    human(&state, id).await?;
+    let to: std::collections::BTreeSet<Uuid> = body.to.into_iter().collect();
+    if to.len() > 7 {
+        return Err(ApiError::bad("too_many_invites"));
+    }
+    let mut tx = state.db.begin().await?;
+    let origin: String =
+        sqlx::query_scalar("SELECT origin FROM games WHERE id=$1 AND accepting_new")
+            .bind(&body.game)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ApiError::conflict("game_draining"))?;
+    let party = Uuid::new_v4();
+    let url = invite_url(&origin, &party.to_string());
+    if !to.is_empty() {
+        let count:i32=sqlx::query_scalar("INSERT INTO rate_limits(bucket,subject,window_at,count) VALUES('party_invite',$1,date_trunc('day',now()),$2) ON CONFLICT(bucket,subject,window_at) DO UPDATE SET count=rate_limits.count+excluded.count RETURNING count")
+            .bind(id.as_bytes().to_vec()).bind(to.len() as i32).fetch_one(&mut *tx).await?;
+        if count > 100 {
+            return Err(ApiError(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "invite_limit".into(),
+            ));
+        }
+    }
+    // Sorted ids keep the lock order stable between concurrent parties.
+    for friend in to {
+        human(&state, friend).await?;
+        lock_pair(&mut tx, id, friend).await?;
+        let (a, b) = if id < friend {
+            (id, friend)
+        } else {
+            (friend, id)
+        };
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM friendships WHERE a=$1 AND b=$2 AND status='accepted')",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !accepted || blocked(&mut tx, id, friend).await? {
+            return Err(ApiError::forbidden());
+        }
+        sqlx::query("DELETE FROM invites WHERE from_account=$1 AND to_account=$2 AND game_id=$3")
+            .bind(id)
+            .bind(friend)
+            .bind(&body.game)
+            .execute(&mut *tx)
+            .await?;
+        let invite = Uuid::new_v4();
+        let expires = Utc::now() + Duration::hours(12);
+        sqlx::query("INSERT INTO invites(id,from_account,to_account,game_id,room_code,expires_at) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(invite).bind(id).bind(friend).bind(&body.game).bind(party.to_string()).bind(expires).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO events(account_id,kind,payload) VALUES($1,'invite',$2)")
+            .bind(friend)
+            .bind(json!({"id":invite,"from":id,"game":body.game,"url":url,"expires_at":expires}))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id":party,"url":url})))
+}
+pub async fn my_invites(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let id = actor(&state, &headers).await?;
+    let rows=sqlx::query("SELECT i.id,i.game_id,i.room_code,i.expires_at,g.origin,a.id AS sender,a.name::text,a.flag FROM invites i JOIN games g ON g.id=i.game_id JOIN accounts a ON a.id=i.from_account WHERE i.to_account=$1 AND i.expires_at>now() AND a.status='active' ORDER BY i.expires_at DESC LIMIT 20")
+        .bind(id).fetch_all(&state.db).await?;
+    Ok(Json(json!(rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"game":r.get::<String,_>("game_id"),"url":invite_url(&r.get::<String,_>("origin"),&r.get::<String,_>("room_code")),"expires_at":r.get::<chrono::DateTime<Utc>,_>("expires_at"),"from":{"id":r.get::<Uuid,_>("sender"),"name":r.get::<String,_>("name"),"flag":r.get::<Option<String>,_>("flag")}})).collect::<Vec<_>>())))
+}
+pub async fn dismiss_invite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(invite): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let id = actor(&state, &headers).await?;
+    sqlx::query("DELETE FROM invites WHERE id=$1 AND (to_account=$2 OR from_account=$2)")
+        .bind(invite)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(json!({"ok":true})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

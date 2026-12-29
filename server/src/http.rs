@@ -48,10 +48,17 @@ pub fn public_routes() -> Router<AppState> {
         )
         .route("/v1/reports", post(crate::social::report))
         .route("/v1/invites", post(crate::social::invite))
+        .route("/v1/invites/{id}", delete(crate::social::dismiss_invite))
+        .route("/v1/me/invites", get(crate::social::my_invites))
+        .route("/v1/parties", post(crate::social::party))
         .route("/v1/events", get(crate::events::client))
         .route(
             "/v1/matchmaking/queue",
             post(crate::matchmaking::enqueue).delete(crate::matchmaking::leave),
+        )
+        .route(
+            "/v1/matchmaking/casual",
+            post(crate::matchmaking::enqueue_casual),
         )
         .route("/v1/matchmaking/state", get(crate::matchmaking::current))
         .route(
@@ -142,7 +149,7 @@ async fn client_config(State(state): State<AppState>) -> Json<Value> {
         .config
         .games
         .iter()
-        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin}))
+        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin,"matchmaking":crate::matchmaking::casual_partition(&game.id).is_some()}))
         .collect::<Vec<_>>();
     Json(
         json!({"games":games,"game_options":game_options,"providers":providers,"vapid_public_key":state.config.vapid_public_key}),

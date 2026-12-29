@@ -17,10 +17,10 @@ test.beforeEach(async ({ context }) => {
 test.afterEach(({ context }) => context.unrouteAll({ behavior: "ignoreErrors" }));
 test("a guest can pick any game, continue one and find sign-in", async ({ page }) => {
   await page.goto(accounts);
-  const games = page.locator("#games a");
+  const games = page.locator("#games > li");
   await expect(games).toHaveCount(6);
   await expect(games.first()).toContainText("Skyjo");
-  await expect(games.first()).toHaveAttribute("href", "https://skyjo.danteb.test");
+  await expect(page.locator("#games a").first()).toHaveAttribute("href", "https://skyjo.danteb.test");
   await expect(page.locator("#active a")).toHaveAttribute("href", "https://stratego.danteb.test/rooms/ABC");
   await expect(page.locator("#active")).toContainText("It's your turn");
   await expect(page.getByRole("link", { name: "Save my account" })).toBeVisible();
@@ -63,8 +63,8 @@ test("games stay available when the account cannot load, including unknown ones"
   ] } }));
   await page.goto(accounts);
   await expect(page.locator("#games a")).toHaveCount(2);
-  await expect(page.locator("#games a").first()).toContainText("Flip 7");
-  await expect(page.locator("#games a").last()).toContainText("<b>New</b>");
+  await expect(page.locator("#games > li").first()).toContainText("Flip 7");
+  await expect(page.locator("#games > li").last()).toContainText("<b>New</b>");
   await expect(page.getByRole("status")).toBeVisible();
 });
 test("shared links have a preview and every referenced asset exists", async ({ page, request }) => {
@@ -74,4 +74,69 @@ test("shared links have a preview and every referenced asset exists", async ({ p
   for (const property of ["og:title", "og:description"]) await expect(page.locator(`meta[property="${property}"]`)).toHaveAttribute("content", /.+/);
   const assets = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll(links => links.map(link => link.getAttribute("href")!));
   for (const path of [new URL(image!).pathname, ...assets]) expect((await request.get(`http://localhost:4310${path}`)).ok(), path).toBe(true);
+});
+
+const friends = [
+  { id: "00000000-0000-4000-8000-000000000001", name: "Dante", flag: "🦊", status: "accepted", requested_by: "x", presence: { state: "online" } },
+  { id: "00000000-0000-4000-8000-000000000002", name: "Alex", flag: null, status: "pending", requested_by: "00000000-0000-4000-8000-000000000002", presence: { state: "offline" } }
+];
+const party = "https://skyjo.danteb.test/party/00000000-0000-4000-8000-0000000000aa";
+const socialRoutes = async (page: Page) => {
+  await page.route(`${accounts}/v1/me/games`, route => route.fulfill({ json: [] }));
+  await page.route(`${accounts}/v1/friends`, route => route.fulfill({ json: route.request().method() === "GET" ? friends : { ok: true } }));
+  await page.route("https://skyjo.danteb.test/**", route => route.fulfill({ contentType: "text/html", body: "game" }));
+};
+test("friends can be invited and an invite can be joined", async ({ page }) => {
+  await socialRoutes(page);
+  await page.route(`${accounts}/v1/me/invites`, route => route.fulfill({ json: [{ id: "i1", game: "skyjo", url: party, from: { id: "d", name: "Dante", flag: null } }] }));
+  let sent: unknown;
+  await page.route(`${accounts}/v1/parties`, route => { sent = route.request().postDataJSON(); return route.fulfill({ json: { id: "p", url: party } }); });
+  await page.goto(accounts);
+  await expect(page.locator("#invites")).toContainText("Dante invited you");
+  await expect(page.getByRole("link", { name: "Join" })).toHaveAttribute("href", `${party}#name=Guest-test`);
+  await expect(page.getByRole("button", { name: "Accept Alex" })).toBeVisible();
+  await shot(page, "invited");
+  await page.getByRole("button", { name: "Play Skyjo with friends" }).click();
+  await expect(page.getByRole("button", { name: "Invite and start" })).toBeDisabled();
+  await expect(page.locator("#together-list")).not.toContainText("Alex");
+  await page.getByRole("checkbox", { name: "Dante" }).check();
+  await shot(page, "together");
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByRole("button", { name: "Invite and start" }).click();
+  await expect(page).toHaveURL(`${party}#name=Guest-test`);
+  expect(sent).toEqual({ game: "skyjo", to: [friends[0].id] });
+});
+test("matchmaking waits, accepts and opens the game", async ({ page }) => {
+  await socialRoutes(page);
+  const states = [{ state: "queued" }, { state: "reserved", request_id: "r1" }, { state: "assigned", url: "https://skyjo.danteb.test/rooms/ABC" }];
+  let accepts = 0;
+  await page.route(`${accounts}/v1/matchmaking/casual`, route => route.fulfill({ json: { state: "queued" } }));
+  await page.route(`${accounts}/v1/matchmaking/state`, route => route.fulfill({ json: states.shift() ?? { state: "none" } }));
+  await page.route(`${accounts}/v1/matchmaking/requests/r1/accept`, route => { accepts++; return route.fulfill({ json: { ok: true } }); });
+  await page.goto(accounts);
+  await page.getByRole("button", { name: "Play Pandemic with friends" }).click();
+  await expect(page.getByRole("button", { name: "Find a match" })).toBeHidden();
+  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Play Skyjo with friends" }).click();
+  await page.getByRole("button", { name: "Find a match" }).click();
+  await expect(page.locator("#together-wait")).toContainText("Looking for someone to play Skyjo");
+  await expect(page).toHaveURL("https://skyjo.danteb.test/rooms/ABC", { timeout: 15_000 });
+  expect(accepts).toBe(1);
+});
+test("a friend link asks before adding", async ({ page }) => {
+  await socialRoutes(page);
+  const id = "00000000-0000-4000-8000-000000000003";
+  let added: unknown;
+  await page.route(`${accounts}/v1/friends`, route => {
+    if (route.request().method() === "POST") added = route.request().postDataJSON();
+    return route.fulfill({ json: route.request().method() === "POST" ? { ok: true } : [] });
+  });
+  await page.goto(`${accounts}/?friend=${id}`);
+  await expect(page.locator("#friend-link-title")).toHaveText("Add Player as a friend?");
+  expect(added).toBeUndefined();
+  await page.getByRole("button", { name: "Add friend" }).click();
+  await expect(page.getByRole("status").first()).toContainText("Friend request sent");
+  expect(added).toEqual({ to: id });
+  await expect(page).toHaveURL(`${accounts}/`);
 });

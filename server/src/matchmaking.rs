@@ -19,6 +19,43 @@ pub fn create_event(r: &Request) -> Value {
         "rules_version":r.partition.rules_version,"seats":r.entries.iter().enumerate().map(|(i,e)|json!({"seat":i,"account_id":e.account})).collect::<Vec<_>>(),
         "join_deadline":r.join_deadline,"start":"on_join","time_control":{"realtime":{"turn_secs":60}}})
 }
+/// The casual queue the games portal offers for a game, if it has one.
+pub fn casual_partition(game: &str) -> Option<Partition> {
+    let (variant, pool) = match game {
+        "stratego" => ("stratego", "stratego:casual"),
+        "skyjo" => ("", "skyjo:casual"),
+        "fivecrowns" => ("standard", "fivecrowns:casual"),
+        "flip7" => ("standard", "flip7:casual"),
+        "sorry" => ("PlayOut", "sorry:casual-playout"),
+        _ => return None,
+    };
+    let rules_version = std::env::var(format!(
+        "ACCOUNTS_RULES_VERSION_{}",
+        game.to_ascii_uppercase()
+    ))
+    .ok()
+    .filter(|v| !v.is_empty())?;
+    Some(Partition {
+        game: game.into(),
+        variant: variant.into(),
+        pool: pool.into(),
+        rated: false,
+        rules_version,
+    })
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Casual {
+    pub game: String,
+}
+pub async fn enqueue_casual(
+    state: State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Casual>,
+) -> ApiResult<Json<Value>> {
+    let partition = casual_partition(&body.game).ok_or_else(|| ApiError::bad("invalid_queue"))?;
+    enqueue(state, headers, Json(partition)).await
+}
 pub async fn enqueue(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -127,8 +164,10 @@ pub async fn leave(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 }
 pub async fn current(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = crate::social::actor(&state, &headers).await?;
-    let q = state.queue.lock().await;
-    if let Some(e) = q.entries.get(&id) {
+    let mut q = state.queue.lock().await;
+    if let Some(e) = q.entries.get_mut(&id) {
+        // The portal polls this instead of holding an event stream open.
+        e.connected = Utc::now();
         return Ok(Json(
             json!({"state":"queued","partition":e.partition,"joined":e.joined}),
         ));

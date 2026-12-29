@@ -20,10 +20,11 @@ for (const port of [4310, 4311, 4312, 4313]) {
     if (url.pathname === "/reset") { guest = active = maxActive = calls = generation = sseConnections = 0; stale = url.searchParams.has("stale"); return json({ ok: true }); }
     if (url.pathname === "/metrics") return json({ guest, maxActive, calls, generation, sseConnections });
     if (url.pathname === "/v1/config") return json({ games: origins, providers: [], game_options: [
-      ...[["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"]].map(([id, name]) => ({ id, name, origin: `https://${id}.danteb.test` }))
+      ...[["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"]].map(([id, name]) => ({ id, name, origin: `https://${id}.danteb.test`, matchmaking: id !== "pandemic" }))
     ] });
     if (url.pathname === "/v1/me") return json({ id:"guest-1",name:"Guest-test",kind:"guest",flag:null,ratings:[] });
     if (url.pathname === "/v1/auth/methods/list") return json({ methods:[] });
+    if (["/v1/friends", "/v1/me/invites"].includes(url.pathname)) return json([]);
     if (url.pathname === "/v1/me/activity") return json({ items:[], next_cursor:null });
     if (url.pathname.startsWith("/v1/profiles/")) return json({ id:"player-1",name:"Player",kind:"full",flag:"US",ratings:[{pool:"stratego:1v1",rating:1540,provisional:true}] });
     if (url.pathname.startsWith("/v1/session/")) {
