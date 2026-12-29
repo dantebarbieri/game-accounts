@@ -194,7 +194,9 @@ struct Subscription {
     endpoint: String,
     p256dh: String,
     auth: String,
-    games: Vec<String>,
+    /// Left out, a choice stays as it was.
+    games: Option<Vec<String>>,
+    invites: Option<bool>,
 }
 async fn subscribe(
     State(state): State<AppState>,
@@ -209,6 +211,7 @@ async fn subscribe(
         || body
             .games
             .iter()
+            .flatten()
             .any(|g| !state.config.games.iter().any(|c| &c.id == g))
     {
         return Err(ApiError::bad("invalid_subscription"));
@@ -222,8 +225,8 @@ async fn subscribe(
         return Err(ApiError::conflict("subscription_owned"));
     }
     let subscription = Uuid::new_v4();
-    let stored:Uuid=sqlx::query_scalar("INSERT INTO push_subscriptions(id,account_id,endpoint,p256dh,auth,games) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh,auth=excluded.auth,games=excluded.games,failures=0 WHERE push_subscriptions.account_id=excluded.account_id RETURNING id")
-        .bind(subscription).bind(id).bind(body.endpoint).bind(body.p256dh).bind(body.auth).bind(body.games).fetch_one(&state.db).await?;
+    let stored:Uuid=sqlx::query_scalar("INSERT INTO push_subscriptions(id,account_id,endpoint,p256dh,auth,games,invites) VALUES($1,$2,$3,$4,$5,COALESCE($6,'{}'),COALESCE($7,false)) ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh,auth=excluded.auth,games=COALESCE($6,push_subscriptions.games),invites=COALESCE($7,push_subscriptions.invites),failures=0 WHERE push_subscriptions.account_id=excluded.account_id RETURNING id")
+        .bind(subscription).bind(id).bind(body.endpoint).bind(body.p256dh).bind(body.auth).bind(body.games).bind(body.invites).fetch_one(&state.db).await?;
     Ok(Json(json!({"id":stored})))
 }
 async fn unsubscribe(

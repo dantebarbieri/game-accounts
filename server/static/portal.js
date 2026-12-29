@@ -1,6 +1,7 @@
 // Games portal (/). Server strings are only ever rendered as text.
 import { renderHistoryItem } from "./history.js";
 import { formatAccountSymbol } from "./symbol.js";
+import { mountAlerts } from "./alerts.js";
 import { mountTogether } from "./together.js";
 
 // Presentation only: a game missing here still gets a tile from /v1/config.
@@ -68,7 +69,7 @@ function renderInvites(invites, games, name, dismiss) {
 /** The game fills in this name, so nobody has to type it again. */
 export const withName = (url, name) => `${url}#name=${encodeURIComponent(name)}`;
 
-export async function mountPortal(bearer, account, games) {
+export async function mountPortal(bearer, account, games, pushKey) {
   const guest = account.kind !== "full";
   document.getElementById("home-avatar").textContent = formatAccountSymbol(account.flag);
   document.getElementById("home-name").textContent = `${guest ? "Playing as" : "Hi,"} ${account.name}`;
@@ -104,5 +105,5 @@ export async function mountPortal(bearer, account, games) {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void Promise.allSettled([live(), recent()]); });
   // An invite should appear while someone is looking at the page.
   setInterval(() => { if (!document.hidden) void live(); }, 15_000);
-  await Promise.allSettled([live(), recent(), together.friendLink()]);
+  await Promise.allSettled([live(), recent(), together.friendLink(), mountAlerts(bearer, account, pushKey)]);
 }

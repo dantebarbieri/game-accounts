@@ -141,11 +141,13 @@ closed before touching the cookie and uses a first-party popup opened by a user
 gesture. Browsers blocking iframe storage use the same fallback. Do not remove
 that fallback or replace exact `postMessage` target origins with `"*"`.
 
-Web Push opt-in happens on the accounts page. The accounts-origin service worker
+Web Push opt-in happens on the accounts page: invite alerts from the games page,
+turn reminders per game in settings. iPhones allow it only from a Home Screen
+icon, which has its own cookies, so the page explains saving and signing in. The accounts-origin service worker
 handles all games. Endpoint validation is repeated at subscribe and send, with a
 fixed push-host allowlist, public-address filtering, pinned DNS resolution, no
 proxies or redirects, a 10-second timeout, and bounded responses. Payloads contain
-only game, match and notification kind, encrypted with RFC 8291 and signed with
+only game, match and notification kind, plus the sender's name for an invite, encrypted with RFC 8291 and signed with
 VAPID. HTTP 404/410 and five consecutive failures remove the subscription.
 
 Account pages adapt to light/dark mode and mobile screens. Guests save their

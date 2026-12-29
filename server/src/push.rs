@@ -50,15 +50,19 @@ pub enum PushError {
 pub enum PushKind {
     YourTurn,
     TimeRunningOut,
+    Invite,
 }
 
-/// Deliberately excludes opponent identity, game state, and arbitrary extra fields.
+/// Deliberately excludes game state, arbitrary extra fields and, except for who
+/// sent an invite, other players.
 #[derive(Clone, Debug, Serialize)]
 pub struct Payload {
     pub game: String,
     #[serde(rename = "match")]
     pub match_id: String,
     pub kind: PushKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// Pure validation used both at registration and immediately before every send.
@@ -481,6 +485,7 @@ mod tests {
                 game: "stratego".into(),
                 match_id: "match-1".into(),
                 kind: PushKind::YourTurn,
+                from: None,
             },
         )
         .unwrap()
@@ -516,7 +521,8 @@ mod tests {
             serde_json::to_value(Payload {
                 game: "stratego".into(),
                 match_id: "m".into(),
-                kind: PushKind::TimeRunningOut
+                kind: PushKind::TimeRunningOut,
+                from: None,
             })
             .unwrap(),
             serde_json::json!({"game": "stratego", "match": "m", "kind": "time_running_out"})
@@ -529,6 +535,7 @@ mod tests {
             game: "g".into(),
             match_id: "m".into(),
             kind: PushKind::YourTurn,
+            from: None,
         };
         for key in [
             String::new(),
@@ -647,6 +654,7 @@ mod tests {
                 game: "g".into(),
                 match_id: "m".into(),
                 kind: PushKind::YourTurn,
+                from: None,
             },
         )
         .await;
@@ -659,6 +667,7 @@ mod tests {
             game: "g".into(),
             match_id: "m".into(),
             kind: PushKind::YourTurn,
+            from: None,
         };
         for answers in [
             vec![],

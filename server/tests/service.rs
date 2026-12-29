@@ -1514,3 +1514,42 @@ async fn portal_matches_meet_at_a_party_link(db: PgPool) {
         .unwrap();
     assert_eq!(events, 0);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn invite_alerts_and_turn_reminders_are_separate_choices(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let id = account(&state).await;
+    let token = bearer(&state, id).await;
+    for (choice, games, invites) in [
+        (json!({"games":["sorry"]}), vec!["sorry"], false),
+        (json!({"invites":true}), vec!["sorry"], true),
+        (json!({"games":[]}), vec![], true),
+        (json!({"invites":false}), vec![], false),
+    ] {
+        let mut body = json!({"endpoint":"https://web.push.apple.com/a","p256dh":"p","auth":"a"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(choice.as_object().unwrap().clone());
+        let (status, value) = call(
+            public.clone(),
+            "POST",
+            "/v1/push/subscriptions",
+            body,
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let stored: (Vec<String>, bool) =
+            sqlx::query_as("SELECT games,invites FROM push_subscriptions WHERE account_id=$1")
+                .bind(id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            (games.iter().map(|g| g.to_string()).collect(), invites)
+        );
+    }
+}

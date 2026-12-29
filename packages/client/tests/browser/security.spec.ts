@@ -38,9 +38,9 @@ test("notification registration failure retries once and reports safe inline gui
     } });
   });
   await page.goto(`${accounts}/settings`);
-  await page.getByRole("button", { name: "Enable selected reminders" }).click();
+  await page.getByRole("button", { name: "Turn on selected alerts" }).click();
   await expect(page.getByRole("status")).toHaveText("Accounts is temporarily unavailable — try again in a moment.");
-  await expect(page.getByRole("button", { name: "Enable selected reminders" }).locator("../..").getByRole("status")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on selected alerts" }).locator("../..").getByRole("status")).toBeVisible();
   expect(await page.evaluate(() => (window as any).registrations)).toBe(2);
   if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -48,7 +48,7 @@ test("notification registration failure retries once and reports safe inline gui
     await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-notifications-inline-error.png` });
   }
   await page.evaluate(() => { (window as any).Notification.permission = "denied"; });
-  await page.getByRole("button", { name: "Enable selected reminders" }).click();
+  await page.getByRole("button", { name: "Turn on selected alerts" }).click();
   await expect(page.getByRole("status")).toContainText("Allow notifications for this site in your browser settings");
   expect(await page.evaluate(() => (window as any).registrations)).toBe(2);
 });
@@ -475,7 +475,7 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
       await page.goto(`${accounts}/settings`);
       await expect(page.getByRole("heading", { name: "Save your account with a passkey" })).toBeVisible();
       await expect(page.locator("[data-provider]:visible")).toHaveCount(0);
-      await expect(page.getByRole("checkbox")).toHaveCount(4);
+      await expect(page.getByRole("checkbox")).toHaveCount(5);
       await expect(page.locator('[data-page="settings"] > a', { hasText: "Sign in" })).toHaveCount(0);
       await page.locator('#profile input[name="name"]').fill("Dante");
       await page.getByRole("button", { name: "Save profile", exact: true }).click();
@@ -515,7 +515,7 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
           await page.setViewportSize({ width, height: 1000 });
           await page.goto(`${accounts}/settings`);
           await expect(page.locator("#identity")).toHaveText("Guest-test");
-          await expect(page.getByRole("checkbox")).toHaveCount(6);
+          await expect(page.getByRole("checkbox")).toHaveCount(7);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
             await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-settings-after-${colorScheme}-${width}.png`, fullPage: true });

@@ -1,6 +1,7 @@
 import { formatAccountSymbol } from "./symbol.js";
-import { AccountsError, accountErrorMessage, fetchJson, notificationOperation } from "./errors.js";
+import { AccountsError, accountErrorMessage, fetchJson } from "./errors.js";
 import { mountActivity, mountHistory } from "./history.js";
+import { enableAlerts } from "./alerts.js";
 import { mountPortal, renderGames } from "./portal.js";
 let token;
 let currentAccount;
@@ -195,15 +196,10 @@ action("#push-enable", async () => {
   const config = configuration;
   if (!config.vapid_public_key) throw new AccountsError("push_unavailable");
   const games = [...document.querySelectorAll('#push-games input:checked')].map(input => input.value);
-  if (!games.length) throw new AccountsError("push_games_required");
-  if (Notification.permission === "denied") throw new AccountsError("notification_permission");
-  await notificationOperation(() => navigator.serviceWorker.register("/sw.js", { scope: "/" }));
-  const registration = await navigator.serviceWorker.ready;
-  const subscription = await notificationOperation(() => registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(config.vapid_public_key) }));
-  const json = subscription.toJSON();
-  try { await bearer("/v1/push/subscriptions", { endpoint: json.endpoint, p256dh: json.keys?.p256dh, auth: json.keys?.auth, games }, "POST"); }
-  catch (error) { await subscription.unsubscribe(); throw error; }
-  tell("Turn notifications enabled on this device.");
+  const invites = document.getElementById("push-invites").checked;
+  if (!games.length && !invites) throw new AccountsError("push_games_required");
+  await enableAlerts(bearer, config.vapid_public_key, currentAccount, { games, invites });
+  tell("Alerts are on for this device.");
 });
 action("#push-disable", async () => {
   const registration = await navigator.serviceWorker.getRegistration("/");
@@ -215,7 +211,7 @@ action("#push-disable", async () => {
       await bearer(`/v1/push/subscriptions/${encodeURIComponent(stored.id)}`, undefined, "DELETE");
     } finally { await subscription.unsubscribe(); }
   }
-  tell("Notifications disabled.");
+  tell("Alerts are off for this device.");
 });
 async function loadAccount() {
   const account = await bearer("/v1/me");
@@ -273,11 +269,11 @@ const ready = (async () => {
   }
   const pushAvailable = !!configuration.vapid_public_key && "serviceWorker" in navigator && "PushManager" in window;
   document.getElementById("push-enable").disabled = !pushAvailable;
-  if (!pushAvailable) document.getElementById("push-help").textContent = "Turn reminders are not available on this device or are not configured yet.";
+  if (!pushAvailable) document.getElementById("push-help").textContent = "Alerts are not available in this browser. On an iPhone, first add the games page to your Home Screen.";
   const returnLink = document.getElementById("return-game");
   returnLink.hidden = returnTo() === location.origin; returnLink.href = returnTo(); returnLink.rel = "noreferrer";
   await loadAccount();
-  if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? []);
+  if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? [], configuration.vapid_public_key);
   if (activePage === "settings") {
     await loadMethods();
     await mountActivity(bearer);
