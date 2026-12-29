@@ -101,6 +101,11 @@ fn pool_game(pool: &str, game: &str) -> bool {
         }
         "pandemic:coop" => game == "pandemic",
         "skyjo:ffa" | "skyjo:casual" => game == "skyjo",
+        "fivecrowns:ffa"
+        | "fivecrowns:casual"
+        | "fivecrowns:janet-ffa"
+        | "fivecrowns:janet-casual" => game == "fivecrowns",
+        "flip7:ffa" | "flip7:casual" => game == "flip7",
         "sorry:ffa4-playout" | "sorry:casual-playout" => game == "sorry",
         _ => false,
     }
@@ -119,6 +124,7 @@ pub async fn open(
         || (game_id == "stratego" && body.seats.len() != 2)
         || (game_id == "sorry" && body.seats.len() != 4)
         || (game_id == "pandemic" && body.seats.len() > 6)
+        || (game_id == "fivecrowns" && body.seats.len() > 7)
         || body.rules_version.len() > 100
         || body.room_code.is_empty()
         || body.room_code.len() > 32

@@ -14,6 +14,9 @@ pub enum Pool {
     FieldTacticsCorrespondence,
     StrategoCorrespondence,
     Skyjo,
+    FiveCrowns,
+    FiveCrownsJanet,
+    Flip7,
     SorryPlayOut,
     Pandemic,
 }
@@ -26,13 +29,17 @@ impl Pool {
             Self::FieldTacticsCorrespondence => "fieldtactics:corr",
             Self::StrategoCorrespondence => "stratego:corr",
             Self::Skyjo => "skyjo:ffa",
+            Self::FiveCrowns => "fivecrowns:ffa",
+            Self::FiveCrownsJanet => "fivecrowns:janet-ffa",
+            Self::Flip7 => "flip7:ffa",
             Self::SorryPlayOut => "sorry:ffa4-playout",
             Self::Pandemic => "pandemic:coop",
         }
     }
     pub fn seat_count_valid(self, n: usize) -> bool {
         match self {
-            Self::Skyjo => (2..=8).contains(&n),
+            Self::Skyjo | Self::Flip7 => (2..=8).contains(&n),
+            Self::FiveCrowns | Self::FiveCrownsJanet => (2..=7).contains(&n),
             Self::SorryPlayOut => n == 4,
             Self::Pandemic => (2..=6).contains(&n),
             _ => n == 2,
