@@ -13,6 +13,8 @@ test.beforeEach(async ({ context }) => {
     await route.fulfill({ response: await route.fetch({ url: `http://localhost:4310${url.pathname}${url.search}` }) });
   });
 });
+// Icons can still be loading when a test ends; don't fail the next one for it.
+test.afterEach(({ context }) => context.unrouteAll({ behavior: "ignoreErrors" }));
 test("a guest can pick any game, continue one and find sign-in", async ({ page }) => {
   await page.goto(accounts);
   const games = page.locator("#games a");
@@ -64,4 +66,12 @@ test("games stay available when the account cannot load, including unknown ones"
   await expect(page.locator("#games a").first()).toContainText("Flip 7");
   await expect(page.locator("#games a").last()).toContainText("<b>New</b>");
   await expect(page.getByRole("status")).toBeVisible();
+});
+test("shared links have a preview and every referenced asset exists", async ({ page, request }) => {
+  await page.goto(accounts);
+  const image = await page.locator('meta[property="og:image"]').getAttribute("content");
+  expect(image).toMatch(/^https:\/\//);
+  for (const property of ["og:title", "og:description"]) await expect(page.locator(`meta[property="${property}"]`)).toHaveAttribute("content", /.+/);
+  const assets = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll(links => links.map(link => link.getAttribute("href")!));
+  for (const path of [new URL(image!).pathname, ...assets]) expect((await request.get(`http://localhost:4310${path}`)).ok(), path).toBe(true);
 });
