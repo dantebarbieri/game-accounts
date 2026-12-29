@@ -19,29 +19,20 @@ pub fn create_event(r: &Request) -> Value {
         "rules_version":r.partition.rules_version,"seats":r.entries.iter().enumerate().map(|(i,e)|json!({"seat":i,"account_id":e.account})).collect::<Vec<_>>(),
         "join_deadline":r.join_deadline,"start":"on_join","time_control":{"realtime":{"turn_secs":60}}})
 }
-/// The casual queue the games portal offers for a game, if it has one.
-pub fn casual_partition(game: &str) -> Option<Partition> {
-    let (variant, pool) = match game {
-        "stratego" => ("stratego", "stratego:casual"),
-        "skyjo" => ("", "skyjo:casual"),
-        "fivecrowns" => ("standard", "fivecrowns:casual"),
-        "flip7" => ("standard", "flip7:casual"),
-        "sorry" => ("PlayOut", "sorry:casual-playout"),
-        _ => return None,
-    };
-    let rules_version = std::env::var(format!(
-        "ACCOUNTS_RULES_VERSION_{}",
-        game.to_ascii_uppercase()
-    ))
-    .ok()
-    .filter(|v| !v.is_empty())?;
-    Some(Partition {
-        game: game.into(),
-        variant: variant.into(),
-        pool: pool.into(),
-        rated: false,
-        rules_version,
-    })
+/// The portal's queue. Its matches meet at a party link (docs/party-links.md)
+/// instead of a reserved room, because a reserved seat needs the account and
+/// iPhones keep that from the game's page.
+const PARTY_POOL: &str = "party";
+pub fn party_partition(game: &str) -> Option<Partition> {
+    ["stratego", "skyjo", "fivecrowns", "flip7", "sorry"]
+        .contains(&game)
+        .then(|| Partition {
+            game: game.into(),
+            variant: String::new(),
+            pool: PARTY_POOL.into(),
+            rated: false,
+            rules_version: String::new(),
+        })
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,16 +44,14 @@ pub async fn enqueue_casual(
     headers: HeaderMap,
     Json(body): Json<Casual>,
 ) -> ApiResult<Json<Value>> {
-    let partition = casual_partition(&body.game).ok_or_else(|| ApiError::bad("invalid_queue"))?;
-    enqueue(state, headers, Json(partition)).await
+    let partition = party_partition(&body.game).ok_or_else(|| ApiError::bad("invalid_queue"))?;
+    join_queue(state, headers, partition).await
 }
 pub async fn enqueue(
-    State(state): State<AppState>,
+    state: State<AppState>,
     headers: HeaderMap,
     Json(partition): Json<Partition>,
 ) -> ApiResult<Json<Value>> {
-    let account = crate::social::actor(&state, &headers).await?;
-    crate::social::human(&state, account).await?;
     let allowed = match partition.game.as_str() {
         "stratego" => [
             "stratego:1v1",
@@ -100,6 +89,15 @@ pub async fn enqueue(
     {
         return Err(ApiError::bad("invalid_queue"));
     }
+    join_queue(state, headers, partition).await
+}
+async fn join_queue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    partition: Partition,
+) -> ApiResult<Json<Value>> {
+    let account = crate::social::actor(&state, &headers).await?;
+    crate::social::human(&state, account).await?;
     let row=sqlx::query("SELECT kind,EXISTS(SELECT 1 FROM sanctions WHERE account_id=$1 AND kind IN ('queue_ban','suspend') AND lifted_at IS NULL AND (until IS NULL OR until>now())) AS banned FROM accounts WHERE id=$1")
         .bind(account).fetch_one(&state.db).await?;
     if row.get::<bool, _>("banned") || (partition.rated && row.get::<String, _>("kind") != "full") {
@@ -188,7 +186,7 @@ pub async fn current(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
                 .iter()
                 .find(|g| g.id == r.partition.game)
                 .ok_or_else(ApiError::not_found)?;
-            v["url"] = json!(format!("{}/rooms/{room_code}", game.origin));
+            v["url"] = json!(crate::social::invite_url(&game.id, &game.origin, room_code));
             if matches!(r.state, RequestState::Started { .. }) {
                 v["state"] = json!("playing");
             }
@@ -226,8 +224,16 @@ pub async fn accept(
     if !accepting {
         return Err(ApiError::conflict("game_draining"));
     }
-    if q.accept(id, account, Utc::now())? {
-        let r = &q.requests[&id];
+    let now = Utc::now();
+    let ready = q.accept(id, account, now)?;
+    let r = q.requests.get_mut(&id).ok_or_else(ApiError::not_found)?;
+    if ready && r.partition.pool == PARTY_POOL {
+        r.state = RequestState::Assigned {
+            room_code: id.to_string(),
+        };
+        // Long enough for every portal page to ask where to go.
+        r.join_deadline = now + chrono::Duration::seconds(15);
+    } else if ready {
         sqlx::query("INSERT INTO events(game_id,kind,payload) VALUES($1,'CreateRoom',$2)")
             .bind(&r.partition.game)
             .bind(create_event(r))
@@ -295,6 +301,9 @@ pub async fn tick(state: &AppState) -> ApiResult<()> {
     let expired = q.expire(now);
     for id in expired {
         let request = requests.get(&id).expect("expired request was present");
+        if request.partition.pool == PARTY_POOL {
+            continue;
+        }
         sqlx::query("INSERT INTO events(game_id,kind,payload) VALUES($1,'CancelRoom',$2)")
             .bind(&request.partition.game)
             .bind(json!({"request_id":id}))
@@ -327,7 +336,11 @@ pub async fn tick(state: &AppState) -> ApiResult<()> {
         let target = if entry.partition.game == "sorry" {
             4
         } else if ["skyjo", "fivecrowns", "flip7"].contains(&entry.partition.game.as_str()) {
-            let wait = (now - entry.joined).num_seconds();
+            let mut wait = (now - entry.joined).num_seconds();
+            // Settle for fewer players sooner: friends can still join a party.
+            if entry.partition.pool == PARTY_POOL {
+                wait *= 3;
+            }
             if wait >= 60 {
                 2
             } else if wait >= 30 {
