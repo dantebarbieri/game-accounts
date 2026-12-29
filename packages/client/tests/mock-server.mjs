@@ -20,7 +20,7 @@ for (const port of [4310, 4311, 4312, 4313]) {
     if (url.pathname === "/reset") { guest = active = maxActive = calls = generation = sseConnections = 0; stale = url.searchParams.has("stale"); return json({ ok: true }); }
     if (url.pathname === "/metrics") return json({ guest, maxActive, calls, generation, sseConnections });
     if (url.pathname === "/v1/config") return json({ games: origins, providers: [], game_options: [
-      {id:"stratego",name:"Stratego"},{id:"skyjo",name:"Skyjo"},{id:"sorry",name:"Sorry!"},{id:"pandemic",name:"Pandemic"}
+      ...[["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"]].map(([id, name]) => ({ id, name, origin: `https://${id}.danteb.test` }))
     ] });
     if (url.pathname === "/v1/me") return json({ id:"guest-1",name:"Guest-test",kind:"guest",flag:null,ratings:[] });
     if (url.pathname === "/v1/auth/methods/list") return json({ methods:[] });
@@ -56,12 +56,12 @@ for (const port of [4310, 4311, 4312, 4313]) {
       return res.end(`<!doctype html><body><iframe id="frame" src="${accounts}/frame"></iframe><script>window.messages=[];window.addEventListener("message",e=>messages.push({origin:e.origin,data:e.data}));window.ask=(id,scope="game",extra={})=>document.querySelector("iframe").contentWindow.postMessage({protocol:"danteb.accounts.v1",type:"token",id,scope,...extra},"${accounts}");</script></body>`);
     }
     let file;
-    if (["/claim/skyjo", "/settings", "/login", "/history"].includes(url.pathname) || url.pathname.startsWith("/profiles/")) file = new URL("index.html", staticDir);
+    if ((url.pathname === "/" && port === 4310) || ["/claim/skyjo", "/settings", "/login", "/history"].includes(url.pathname) || url.pathname.startsWith("/profiles/")) file = new URL("index.html", staticDir);
     if (url.pathname === "/frame") file = new URL("frame.html", staticDir);
-    if (url.pathname.startsWith("/static/") && /^\/static\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(8), staticDir);
+    if (url.pathname.startsWith("/static/") && /^\/static\/(games\/)?[a-z0-9.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(8), staticDir);
     if (url.pathname.startsWith("/dist/") && /^\/dist\/[a-z.-]+$/.test(url.pathname)) file = new URL(url.pathname.slice(6), distDir);
     if (file) {
-      try { res.setHeader("Content-Type", file.pathname.endsWith(".js") ? "text/javascript" : file.pathname.endsWith(".css") ? "text/css" : "text/html"); return res.end(await readFile(fileURLToPath(file))); }
+      try { res.setHeader("Content-Type", file.pathname.endsWith(".js") ? "text/javascript" : file.pathname.endsWith(".css") ? "text/css" : file.pathname.endsWith(".svg") ? "image/svg+xml" : "text/html"); return res.end(await readFile(fileURLToPath(file))); }
       catch { res.writeHead(404); return res.end(); }
     }
     res.writeHead(404); res.end();
