@@ -1523,8 +1523,8 @@ async fn invite_alerts_and_turn_reminders_are_separate_choices(db: PgPool) {
     let id = account(&state).await;
     let token = bearer(&state, id).await;
     for (choice, games, invites) in [
-        (json!({"games":["sorry"]}), vec!["sorry"], false),
-        (json!({"invites":true}), vec!["sorry"], true),
+        (json!({"games":["stratego"]}), vec!["stratego"], false),
+        (json!({"invites":true}), vec!["stratego"], true),
         (json!({"games":[]}), vec![], true),
         (json!({"invites":false}), vec![], false),
     ] {
