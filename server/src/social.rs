@@ -536,13 +536,17 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
 }
 
 /// Invites from the portal hold a party id; invites from a game hold its room code.
-fn invite_url(origin: &str, code: &str) -> String {
-    let kind = if Uuid::parse_str(code).is_ok() {
-        "party"
+fn invite_url(game: &str, origin: &str, code: &str) -> String {
+    if Uuid::parse_str(code).is_err() {
+        return format!("{origin}/rooms/{code}");
+    }
+    // This site hosts two games; the portal's tile is the classic one.
+    let query = if game == "stratego" {
+        "?game=stratego"
     } else {
-        "rooms"
+        ""
     };
-    format!("{origin}/{kind}/{code}")
+    format!("{origin}/party/{code}{query}")
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -571,7 +575,7 @@ pub async fn party(
             .await?
             .ok_or_else(|| ApiError::conflict("game_draining"))?;
     let party = Uuid::new_v4();
-    let url = invite_url(&origin, &party.to_string());
+    let url = invite_url(&body.game, &origin, &party.to_string());
     if !to.is_empty() {
         let count:i32=sqlx::query_scalar("INSERT INTO rate_limits(bucket,subject,window_at,count) VALUES('party_invite',$1,date_trunc('day',now()),$2) ON CONFLICT(bucket,subject,window_at) DO UPDATE SET count=rate_limits.count+excluded.count RETURNING count")
             .bind(id.as_bytes().to_vec()).bind(to.len() as i32).fetch_one(&mut *tx).await?;
@@ -627,7 +631,7 @@ pub async fn my_invites(
     let id = actor(&state, &headers).await?;
     let rows=sqlx::query("SELECT i.id,i.game_id,i.room_code,i.expires_at,g.origin,a.id AS sender,a.name::text,a.flag FROM invites i JOIN games g ON g.id=i.game_id JOIN accounts a ON a.id=i.from_account WHERE i.to_account=$1 AND i.expires_at>now() AND a.status='active' ORDER BY i.expires_at DESC LIMIT 20")
         .bind(id).fetch_all(&state.db).await?;
-    Ok(Json(json!(rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"game":r.get::<String,_>("game_id"),"url":invite_url(&r.get::<String,_>("origin"),&r.get::<String,_>("room_code")),"expires_at":r.get::<chrono::DateTime<Utc>,_>("expires_at"),"from":{"id":r.get::<Uuid,_>("sender"),"name":r.get::<String,_>("name"),"flag":r.get::<Option<String>,_>("flag")}})).collect::<Vec<_>>())))
+    Ok(Json(json!(rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"game":r.get::<String,_>("game_id"),"url":invite_url(&r.get::<String,_>("game_id"),&r.get::<String,_>("origin"),&r.get::<String,_>("room_code")),"expires_at":r.get::<chrono::DateTime<Utc>,_>("expires_at"),"from":{"id":r.get::<Uuid,_>("sender"),"name":r.get::<String,_>("name"),"flag":r.get::<Option<String>,_>("flag")}})).collect::<Vec<_>>())))
 }
 pub async fn dismiss_invite(
     State(state): State<AppState>,
