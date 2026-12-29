@@ -1327,3 +1327,129 @@ async fn five_crowns_and_flip_7_reject_foreign_pools_and_extra_seats(db: PgPool)
         assert_eq!(status, expected, "{pool} with {seats} seats: {value}");
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn parties_invite_only_friends_and_can_be_dismissed(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let (host, friend, stranger) = (
+        account(&state).await,
+        account(&state).await,
+        account(&state).await,
+    );
+    let (host_token, friend_token) = (bearer(&state, host).await, bearer(&state, friend).await);
+    let (a, b) = if host < friend {
+        (host, friend)
+    } else {
+        (friend, host)
+    };
+    sqlx::query("INSERT INTO friendships(a,b,status,requested_by) VALUES($1,$2,'accepted',$1)")
+        .bind(a)
+        .bind(b)
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let (status, link) = call(
+        public.clone(),
+        "POST",
+        "/v1/parties",
+        json!({"game":"sorry"}),
+        &host_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{link}");
+    let url = link["url"].as_str().unwrap();
+    assert!(url.starts_with("https://sorry.example.test/party/"));
+
+    // One stranger in the list sends nothing to anyone.
+    let (status, _) = call(
+        public.clone(),
+        "POST",
+        "/v1/parties",
+        json!({"game":"sorry","to":[friend,stranger]}),
+        &host_token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, invites) = call(
+        public.clone(),
+        "GET",
+        "/v1/me/invites",
+        json!({}),
+        &friend_token,
+    )
+    .await;
+    assert_eq!(invites, json!([]));
+
+    // A second invite to the same game replaces the first.
+    let mut latest = Value::Null;
+    for _ in 0..2 {
+        let (status, value) = call(
+            public.clone(),
+            "POST",
+            "/v1/parties",
+            json!({"game":"sorry","to":[friend]}),
+            &host_token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        latest = value;
+    }
+    let (_, invites) = call(
+        public.clone(),
+        "GET",
+        "/v1/me/invites",
+        json!({}),
+        &friend_token,
+    )
+    .await;
+    assert_eq!(invites.as_array().unwrap().len(), 1);
+    assert_eq!(invites[0]["url"], latest["url"]);
+    assert_eq!(invites[0]["from"]["id"], json!(host));
+
+    let path = format!("/v1/invites/{}", invites[0]["id"].as_str().unwrap());
+    let outsider = bearer(&state, stranger).await;
+    call(public.clone(), "DELETE", &path, json!({}), &outsider).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM invites")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+    call(public.clone(), "DELETE", &path, json!({}), &friend_token).await;
+    let (_, invites) = call(public, "GET", "/v1/me/invites", json!({}), &friend_token).await;
+    assert_eq!(invites, json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn polling_the_queue_state_keeps_a_player_waiting(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let player = account(&state).await;
+    let old = Utc::now() - Duration::seconds(14);
+    state.queue.lock().await.entries.insert(
+        player,
+        Entry {
+            account: player,
+            partition: Partition {
+                game: "stratego".into(),
+                variant: "stratego".into(),
+                pool: "stratego:casual".into(),
+                rated: false,
+                rules_version: "2".into(),
+            },
+            rating: 1500.,
+            deviation: 350.,
+            joined: old,
+            connected: old,
+        },
+    );
+    let token = bearer(&state, player).await;
+    let (_, value) = call(public, "GET", "/v1/matchmaking/state", json!({}), &token).await;
+    assert_eq!(value["state"], "queued");
+    let mut queue = state.queue.lock().await;
+    queue.expire(Utc::now() + Duration::seconds(5));
+    assert!(queue.entries.contains_key(&player));
+}

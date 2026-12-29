@@ -684,19 +684,63 @@ pub async fn create_session(
 }
 
 pub async fn create_guest(tx: &mut Transaction<'_, Postgres>) -> ApiResult<Account> {
-    let id = Uuid::new_v4();
-    let name = format!("Guest-{}", &id.simple().to_string()[..12]);
-    sqlx::query("INSERT INTO accounts(id,kind,name) VALUES($1,'guest',$2)")
-        .bind(id)
-        .bind(&name)
-        .execute(&mut **tx)
-        .await?;
-    Ok(Account {
-        id,
-        name,
-        kind: "guest".into(),
-        flag: None,
-    })
+    // Friendly names can collide; the last resort cannot.
+    for attempt in 0..8 {
+        let id = Uuid::new_v4();
+        let name = if attempt < 7 {
+            guest_name(id)
+        } else {
+            format!("Guest-{}", &id.simple().to_string()[..12])
+        };
+        let inserted = sqlx::query("INSERT INTO accounts(id,kind,name) SELECT $1,'guest',$2 WHERE NOT EXISTS(SELECT 1 FROM held_names WHERE name=$2::citext AND until_at>now()) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .bind(&name)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+        if inserted == 1 {
+            return Ok(Account {
+                id,
+                name,
+                kind: "guest".into(),
+                flag: None,
+            });
+        }
+    }
+    Err(ApiError::conflict("name_unavailable"))
+}
+
+fn guest_name(id: Uuid) -> String {
+    const FIRST: [&str; 32] = [
+        "Sunny", "Happy", "Lucky", "Brave", "Clever", "Gentle", "Jolly", "Merry", "Mellow",
+        "Nimble", "Plucky", "Quick", "Quiet", "Royal", "Silver", "Golden", "Snowy", "Sparkly",
+        "Speedy", "Starry", "Swift", "Tidy", "Velvet", "Warm", "Witty", "Zesty", "Cosmic",
+        "Dapper", "Breezy", "Bright", "Calm", "Cozy",
+    ];
+    const SECOND: [&str; 32] = [
+        "Otter", "Panda", "Fox", "Owl", "Robin", "Badger", "Beaver", "Bunny", "Camel", "Dolphin",
+        "Falcon", "Finch", "Gecko", "Heron", "Koala", "Lemur", "Llama", "Lynx", "Moose", "Newt",
+        "Penguin", "Puffin", "Quail", "Rabbit", "Raven", "Seal", "Sparrow", "Swan", "Tiger",
+        "Turtle", "Walrus", "Wombat",
+    ];
+    let bytes = id.as_bytes();
+    let number = u16::from_be_bytes([bytes[2], bytes[3]]) % 900 + 100;
+    format!(
+        "{}{}{number}",
+        FIRST[usize::from(bytes[0] % 32)],
+        SECOND[usize::from(bytes[1] % 32)]
+    )
+}
+
+#[cfg(test)]
+mod guest_name_tests {
+    #[test]
+    fn guest_names_follow_the_name_rules() {
+        for _ in 0..2000 {
+            let name = super::guest_name(uuid::Uuid::new_v4());
+            assert!(crate::social::valid_name(&name), "{name}");
+        }
+    }
 }
 
 pub fn lifetime(kind: &str) -> i64 {

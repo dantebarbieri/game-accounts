@@ -302,6 +302,9 @@ pub async fn maintenance(state: &AppState) -> ApiResult<()> {
     sqlx::query("DELETE FROM rate_limits WHERE window_at<now()-interval '30 days'")
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM invites WHERE expires_at<now()")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM held_names WHERE until_at<now()")
         .execute(&mut *tx)
         .await?;
