@@ -1331,6 +1331,7 @@ async fn five_crowns_and_flip_7_reject_foreign_pools_and_extra_seats(db: PgPool)
 #[sqlx::test(migrations = "./migrations")]
 async fn parties_invite_only_friends_and_can_be_dismissed(db: PgPool) {
     let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
     let public = http::public_routes().with_state(state.clone());
     let (host, friend, stranger) = (
         account(&state).await,
@@ -1424,6 +1425,7 @@ async fn parties_invite_only_friends_and_can_be_dismissed(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn polling_the_queue_state_keeps_a_player_waiting(db: PgPool) {
     let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
     let public = http::public_routes().with_state(state.clone());
     let player = account(&state).await;
     let old = Utc::now() - Duration::seconds(14);
