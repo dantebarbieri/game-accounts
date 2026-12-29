@@ -536,7 +536,7 @@ pub async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
 }
 
 /// Invites from the portal hold a party id; invites from a game hold its room code.
-fn invite_url(game: &str, origin: &str, code: &str) -> String {
+pub fn invite_url(game: &str, origin: &str, code: &str) -> String {
     if Uuid::parse_str(code).is_err() {
         return format!("{origin}/rooms/{code}");
     }

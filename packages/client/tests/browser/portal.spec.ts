@@ -109,7 +109,7 @@ test("friends can be invited and an invite can be joined", async ({ page }) => {
 });
 test("matchmaking waits, accepts and opens the game", async ({ page }) => {
   await socialRoutes(page);
-  const states = [{ state: "queued" }, { state: "reserved", request_id: "r1" }, { state: "assigned", url: "https://skyjo.danteb.test/rooms/ABC" }];
+  const states = [{ state: "queued" }, { state: "reserved", request_id: "r1" }, { state: "assigned", url: party }];
   let accepts = 0;
   await page.route(`${accounts}/v1/matchmaking/casual`, route => route.fulfill({ json: { state: "queued" } }));
   await page.route(`${accounts}/v1/matchmaking/state`, route => route.fulfill({ json: states.shift() ?? { state: "none" } }));
@@ -121,7 +121,7 @@ test("matchmaking waits, accepts and opens the game", async ({ page }) => {
   await page.getByRole("button", { name: "Play Skyjo with friends" }).click();
   await page.getByRole("button", { name: "Find a match" }).click();
   await expect(page.locator("#together-wait")).toContainText("Looking for someone to play Skyjo");
-  await expect(page).toHaveURL("https://skyjo.danteb.test/rooms/ABC", { timeout: 15_000 });
+  await expect(page).toHaveURL(`${party}#name=Guest-test`, { timeout: 15_000 });
   expect(accepts).toBe(1);
 });
 test("a friend link asks before adding", async ({ page }) => {

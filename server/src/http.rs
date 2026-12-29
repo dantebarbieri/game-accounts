@@ -149,7 +149,7 @@ async fn client_config(State(state): State<AppState>) -> Json<Value> {
         .config
         .games
         .iter()
-        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin,"matchmaking":crate::matchmaking::casual_partition(&game.id).is_some()}))
+        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin,"matchmaking":crate::matchmaking::party_partition(&game.id).is_some()}))
         .collect::<Vec<_>>();
     Json(
         json!({"games":games,"game_options":game_options,"providers":providers,"vapid_public_key":state.config.vapid_public_key}),

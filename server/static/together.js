@@ -79,7 +79,7 @@ export function mountTogether(bearer, account, games) {
   const search = async () => {
     const state = await bearer("/v1/matchmaking/state");
     if (!poll) return;
-    if (state.state === "assigned" || state.state === "playing") { poll = undefined; location.assign(state.url); return; }
+    if (state.state === "assigned" || state.state === "playing") { poll = undefined; location.assign(withName(state.url, account.name)); return; }
     if (state.state === "none") {
       poll = undefined; show("choices");
       tell("The search stopped before a game was found. You can try again.", "error");

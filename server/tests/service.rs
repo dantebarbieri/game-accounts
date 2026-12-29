@@ -1453,3 +1453,64 @@ async fn polling_the_queue_state_keeps_a_player_waiting(db: PgPool) {
     queue.expire(Utc::now() + Duration::seconds(5));
     assert!(queue.entries.contains_key(&player));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn portal_matches_meet_at_a_party_link(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let id = account(&state).await;
+        let token = bearer(&state, id).await;
+        let (status, value) = call(
+            public.clone(),
+            "POST",
+            "/v1/matchmaking/casual",
+            json!({"game":"stratego"}),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        tokens.push(token);
+    }
+    accounts_server::matchmaking::tick(&state).await.unwrap();
+    let mut urls = Vec::new();
+    for token in &tokens {
+        let (_, value) = call(
+            public.clone(),
+            "GET",
+            "/v1/matchmaking/state",
+            json!({}),
+            token,
+        )
+        .await;
+        assert_eq!(value["state"], "reserved");
+        let path = format!(
+            "/v1/matchmaking/requests/{}/accept",
+            value["request_id"].as_str().unwrap()
+        );
+        let (status, _) = call(public.clone(), "POST", &path, json!({}), token).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    for token in &tokens {
+        let (_, value) = call(
+            public.clone(),
+            "GET",
+            "/v1/matchmaking/state",
+            json!({}),
+            token,
+        )
+        .await;
+        assert_eq!(value["state"], "assigned");
+        urls.push(value["url"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(urls[0], urls[1]);
+    assert!(urls[0].contains("/party/"), "{}", urls[0]);
+    // The game has no room to make for them.
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE kind='CreateRoom'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+}
