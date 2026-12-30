@@ -137,17 +137,6 @@ test.beforeEach(async ({ context, request }) => {
 async function ask(page: import("@playwright/test").Page, id: string, extra: Record<string, unknown> = {}) {
   await page.evaluate(({ id, extra }) => (window as any).ask(id, "game", extra), { id, extra });
   await expect.poll(() => page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id)?.data.type, id)).toMatch(/token|error/);
-  const first = await page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id)?.data, id);
-  if (first.type === "error" && first.error.includes("first-party")) {
-    const popupPromise = page.waitForEvent("popup");
-    await page.evaluate(() => { (window as any).sessionPopup = window.open("https://accounts.danteb.test/frame?popup=1", `accounts-${Math.random()}`); });
-    const popup = await popupPromise;
-    await popup.waitForLoadState();
-    await page.evaluate(({ id, extra }) => {
-      (window as any).messages = (window as any).messages.filter((message: any) => message.data.id !== id);
-      (window as any).sessionPopup.postMessage({ protocol: "danteb.accounts.v1", type: "token", id, scope: "game", ...extra }, "https://accounts.danteb.test");
-    }, { id, extra });
-  }
   await expect.poll(() => page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id)?.data, id)).toMatchObject({ type: "token" });
   return page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id).data.result, id);
 }
@@ -158,12 +147,24 @@ test("disallowed embedder receives nothing", async ({ page }) => {
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as any).messages)).toEqual([]);
 });
-test("WebKit iframe fails closed before touching the shared refresh cookie", async ({ page, browserName, request }) => {
+test("WebKit iframe renews in the background and leaves the shared cookie alone", async ({ context, browserName, request }) => {
+  const a = await context.newPage(), b = await context.newPage();
+  await a.goto("https://pandemic.danteb.test");
+  const first = await ask(a, "first");
+  await b.goto("https://skyjo.danteb.test");
+  const second = await ask(b, "second");
+  expect(second.account.id).toBe(first.account.id);
+  await Promise.all([ask(a, "renew", { force: true }), ask(b, "renew", { force: true })]);
+  const metrics = await (await request.get(`${backend}/metrics`)).json();
+  expect(metrics).toMatchObject({ guest: 1, calls: 4, cookiesSet: browserName === "webkit" ? 1 : 4 });
+});
+test("WebKit iframe with cookies turned off asks for a first-party window", async ({ context, page, browserName, request }) => {
+  test.skip(browserName !== "webkit", "Other engines share the frame lock and never ask.");
+  await context.addInitScript(() => { Object.defineProperty(navigator, "cookieEnabled", { value: false }); });
   await page.goto("https://pandemic.danteb.test");
   await page.evaluate(() => (window as any).ask("guard"));
-  await expect.poll(() => page.evaluate(() => (window as any).messages.find((m: any) => m.data.id === "guard")?.data.type)).toBe(browserName === "webkit" ? "error" : "token");
-  const metrics = await (await request.get(`${backend}/metrics`)).json();
-  expect(metrics.calls).toBe(browserName === "webkit" ? 0 : 1);
+  await expect.poll(() => page.evaluate(() => (window as any).messages.find((m: any) => m.data.id === "guard")?.data)).toMatchObject({ type: "error", code: "first_party_required" });
+  expect((await (await request.get(`${backend}/metrics`)).json()).calls).toBe(0);
 });
 test("audience comes from validated origin, not hostile message data", async ({ page }) => {
   await page.goto("https://pandemic.danteb.test");
@@ -172,15 +173,19 @@ test("audience comes from validated origin, not hostile message data", async ({ 
   expect(result).not.toHaveProperty("refresh_token");
   expect(result.account).not.toHaveProperty("login_methods");
 });
-test("simultaneous first visits across games share one guest (WebKit uses first-party fallback)", async ({ context, request }) => {
+test("simultaneous first visits across games share one guest", async ({ context, request, browserName }) => {
   const a = await context.newPage(), b = await context.newPage();
   await Promise.all([a.goto("https://pandemic.danteb.test"), b.goto("https://skyjo.danteb.test")]);
-  const [first, second] = await Promise.all([ask(a, "first"), ask(b, "second")]);
+  let [first, second] = await Promise.all([ask(a, "first"), ask(b, "second")]);
+  // Without a shared lock both may create one; the cookie then settles on one of them.
+  if (browserName === "webkit") {
+    [first, second] = await Promise.all([ask(a, "settled-a", { force: true }), ask(b, "settled-b", { force: true })]);
+  }
   const metrics = await (await request.get(`${backend}/metrics`)).json();
   expect(first.account.id, JSON.stringify({ metrics, cookies: await context.cookies() })).toBe(second.account.id);
   expect(claims(first.access_token).aud).toBe("pandemic");
   expect(claims(second.access_token).aud).toBe("skyjo");
-  expect(metrics).toMatchObject({ guest: 1, maxActive: 1 });
+  if (browserName !== "webkit") expect(metrics).toMatchObject({ guest: 1, maxActive: 1 });
 });
 test("fresh tokens are shared only within their audience", async ({ context, request }) => {
   const a = await context.newPage(), b = await context.newPage();
@@ -233,7 +238,7 @@ test("a retried postMessage cannot rotate logout twice", async ({ page, request 
   await page.goto("https://pandemic.danteb.test");
   await ask(page, "initial");
   await page.evaluate(() => {
-    const target = (window as any).sessionPopup ?? document.querySelector("iframe")!.contentWindow;
+    const target = document.querySelector("iframe")!.contentWindow;
     const message = { protocol: "danteb.accounts.v1", type: "logout", id: "logout-once", scope: "game" };
     target.postMessage(message, "https://accounts.danteb.test");
     target.postMessage(message, "https://accounts.danteb.test");
@@ -247,18 +252,9 @@ test("client ignores same-origin replies from the wrong window and keeps tokens 
     const module = await import("https://accounts.danteb.test/dist/index.js");
     const client = new module.AccountsClient({ origin: "https://accounts.danteb.test", events: false });
     (window as any).client = client;
-    const connect = document.createElement("button"); connect.textContent = "Connect client";
-    connect.onclick = () => client.openPopup(); document.body.append(connect);
   });
-  if (test.info().project.name === "webkit") {
-    await page.getByRole("button", { name: "Connect client" }).click();
-    await expect.poll(() => page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
-  }
   await page.evaluate(async () => {
     const { client } = window as any;
-    // Use an uncached scope on normal iframe transports. First-party handoff
-    // deliberately caches both scopes and is checked separately below.
-    if ((client as any).firstPartyRequired) return;
     const start = client.start();
     while (!(client as any).pending.size) await new Promise(resolve => setTimeout(resolve, 5));
     const id = (client as any).pending.keys().next().value;
@@ -270,7 +266,7 @@ test("client ignores same-origin replies from the wrong window and keeps tokens 
   expect(await page.evaluate(() => ({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) }))).toEqual({ local: [], session: [] });
   await page.evaluate(() => (window as any).client.destroy());
 });
-test("event clients reconnect after EOF and restart outages with their last cursor", async ({ page, browserName }) => {
+test("event clients reconnect after EOF and restart outages with their last cursor", async ({ page }) => {
   const cursors: (string | undefined)[] = [];
   await page.route(`${accounts}/v1/events`, route => {
     cursors.push(route.request().headers()["last-event-id"]);
@@ -285,13 +281,7 @@ test("event clients reconnect after EOF and restart outages with their last curs
     (window as any).client = client;
     (window as any).eventIds = [];
     client.onEvent(event => (window as any).eventIds.push(event.id));
-    const button = document.createElement("button"); button.textContent = "Connect client";
-    button.onclick = () => client.openPopup(); document.body.append(button);
   });
-  if (browserName === "webkit") {
-    await page.getByRole("button", { name: "Connect client" }).click();
-    await expect.poll(() => page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
-  }
   await page.evaluate(() => (window as any).client.start());
   await expect.poll(() => page.evaluate(() => (window as any).eventIds), { timeout: 10_000 }).toContain("42");
   expect(cursors.slice(0, 3)).toEqual([undefined, "41", "41"]);
@@ -309,13 +299,7 @@ test("only one fetch SSE connection per game origin", async ({ context }) => {
     await page.evaluate(async () => {
       const { AccountsClient } = await import("https://accounts.danteb.test/dist/index.js");
       (window as any).client = new AccountsClient({ origin: "https://accounts.danteb.test" });
-      const connect = document.createElement("button"); connect.textContent = "Connect client";
-      connect.onclick = () => (window as any).client.openPopup(); document.body.append(connect);
     });
-    if (test.info().project.name === "webkit") {
-      await page.getByRole("button", { name: "Connect client" }).click();
-      await expect.poll(() => page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
-    }
     await page.evaluate(async () => {
       await (window as any).client.start();
     });

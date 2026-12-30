@@ -136,9 +136,10 @@ Origin and JSON content type.
 Use the framework-neutral client with the accounts origin. Its hidden frame
 serializes cookie operations with accounts-origin Web Locks and validates both
 message origin and source. Chromium and Firefox share the frame coordinator across
-game origins. WebKit's partitioned iframe locks are **not assumed shared**: it fails
-closed before touching the cookie and uses a first-party popup opened by a user
-gesture. Browsers blocking iframe storage use the same fallback. Do not remove
+game origins. WebKit's partitioned iframe locks are **not assumed shared**: its
+frames send `unlocked: true`, and the server then issues access tokens without
+replacing a refresh cookie younger than a day. Browsers blocking cookies or
+frames use a first-party popup opened by a user gesture. Do not remove
 that fallback or replace exact `postMessage` target origins with `"*"`.
 
 Web Push opt-in happens on the accounts page: invite alerts from the games page,

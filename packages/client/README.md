@@ -50,17 +50,22 @@ BroadcastChannel and resync independently. Reconnects always query
 `/v1/matchmaking/state` and `/v1/me/games`. Browsers without Web Locks cannot safely
 refresh sessions and fail closed.
 
-## Important WebKit limitation
+## WebKit (Safari, and every browser on iPhone)
 
-The browser matrix found that WebKit partitions the accounts iframe's Web Locks
-by its top-level game origin, even for HTTPS sibling subdomains. **WebKit embeds
-therefore fail closed before any cookie mutation and require the first-party
-popup.** The popup shares the accounts-origin lock across games. This is a
-conservative known-engine guard, not a claim that an iframe storage-partition
-feature probe exists. Unknown privacy policies may still require a popup.
-The design's universal hidden-iframe sharing gate is **not** satisfied by this
-fallback, despite the supported browser tests passing. Production Safari,
-real DNS/TLS and tracking-protection policies still require deployment testing.
+WebKit partitions the accounts iframe's Web Locks and BroadcastChannels by its
+top-level game origin, even for HTTPS sibling subdomains, but the refresh cookie is
+shared between them. Two games could therefore refresh at once, and a late response
+could restore a cookie that was already replaced, which the server treats as theft.
+
+Embedded WebKit frames avoid that by sending `unlocked: true`. The server checks the
+session as usual but leaves a cookie younger than a day in place, so there is nothing
+to restore. An older one is replaced by whichever call comes first, and only that
+call sets a cookie. Refreshing works in the background, with no popup. A first visit
+to two games at the same moment may create two guests; the cookie settles on one.
+
+`document.hasStorageAccess()` is not used to detect a blocked cookie: WebKit answers
+false for sibling frames whose cookie works. With cookies turned off, or a frame that
+cannot load, the client still asks for the first-party popup.
 
 The first-party helper fetches both accounts and game audience tokens, hands them
 to the retained opener, then automatically closes. It opens only from an active
