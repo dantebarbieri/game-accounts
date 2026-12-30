@@ -148,7 +148,8 @@ handles all games. Endpoint validation is repeated at subscribe and send, with a
 fixed push-host allowlist, public-address filtering, pinned DNS resolution, no
 proxies or redirects, a 10-second timeout, and bounded responses. Payloads contain
 only game, match and notification kind, plus the sender's name for an invite, encrypted with RFC 8291 and signed with
-VAPID. HTTP 404/410 and five consecutive failures remove the subscription.
+VAPID. HTTP 404/410 (after its first ten minutes) and five consecutive failures remove
+the subscription.
 
 Account pages adapt to light/dark mode and mobile screens. Guests save their
 existing identity with a discoverable passkey (`upgrade`), then can sign in from
