@@ -15,3 +15,5 @@ dialog{width:min(520px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflo
 .friend-actions{display:flex;gap:8px;flex-shrink:0}#friend-list li{align-items:center;flex-wrap:wrap}.inline-form{display:flex;gap:10px}.inline-form button{flex-shrink:0}
 @media(max-width:640px){.game-text{flex:1 1 130px}.game-actions{width:100%}}
 .steps{margin:12px 0;padding-left:24px;display:grid;gap:10px}
+@media(min-width:861px){#games:has(>:nth-child(7)){grid-template-columns:repeat(8,minmax(0,1fr))}#games:has(>:nth-child(7))>*{grid-column:span 2}#games:has(>:nth-child(7))>:nth-child(5):nth-last-child(3){grid-column:2/span 2}#games:has(>:nth-child(7)) .game-actions{flex-direction:column}}
+@media(min-width:641px) and (max-width:860px){#games>:last-child:nth-child(odd){grid-column:1/-1;justify-self:center;width:calc(50% - 8px)}}

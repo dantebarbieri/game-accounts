@@ -106,6 +106,7 @@ fn pool_game(pool: &str, game: &str) -> bool {
         | "fivecrowns:janet-ffa"
         | "fivecrowns:janet-casual" => game == "fivecrowns",
         "flip7:ffa" | "flip7:casual" => game == "flip7",
+        "rage:ffa" | "rage:casual" => game == "rage",
         "sorry:ffa4-playout" | "sorry:casual-playout" => game == "sorry",
         _ => false,
     }

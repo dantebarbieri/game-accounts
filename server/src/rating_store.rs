@@ -120,6 +120,7 @@ fn model(pool: &str) -> ApiResult<Model> {
         | "fivecrowns:ffa"
         | "fivecrowns:janet-ffa"
         | "flip7:ffa"
+        | "rage:ffa"
         | "sorry:ffa4-playout" => Ok(Model::WengLin),
         "pandemic:coop" => Ok(Model::Pandemic),
         _ => Err(ApiError::bad("unknown_rating_pool")),
@@ -599,6 +600,7 @@ fn game_id(pool: &str) -> ApiResult<&'static str> {
         "skyjo" => Ok("skyjo"),
         "fivecrowns" => Ok("fivecrowns"),
         "flip7" => Ok("flip7"),
+        "rage" => Ok("rage"),
         "sorry" => Ok("sorry"),
         "pandemic" => Ok("pandemic"),
         _ => Err(ApiError::bad("unknown_rating_pool")),

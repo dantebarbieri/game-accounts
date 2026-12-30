@@ -656,6 +656,7 @@ pub fn validate_import(
         | "fivecrowns:ffa"
         | "fivecrowns:janet-ffa"
         | "flip7:ffa"
+        | "rage:ffa"
         | "sorry:ffa4-playout" => Model::WengLin,
         "pandemic:coop" => Model::Pandemic,
         _ => return invalid("unknown rating pool"),

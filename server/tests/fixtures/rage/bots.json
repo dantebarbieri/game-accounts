@@ -1,0 +1,14 @@
+{
+  "game": "rage",
+  "bots": [
+    {"strategy": "Random", "version": "1", "name": "Random-RG", "description": "Bids a number out of thin air and plays whatever its hand falls on. Where cheating is possible, it cheats by accident.", "ratings": {"rage:ffa":{"display":573,"mu":1.8289,"sigma":0.5}}},
+    {"strategy": "Hothead", "version": "1", "name": "Hothead-RG", "description": "Always thinks its hand is better than it is. Bids high, storms off with its best cards first, and then has to win the rest with leftovers.", "ratings": {"rage:ffa":{"display":1422,"mu":23.043,"sigma":0.5}}},
+    {"strategy": "Monk", "version": "1", "name": "Monk-RG", "description": "Wants nothing. Bids zero whenever it dares, slides its high cards under higher ones and makes its Wilds Low.", "ratings": {"rage:ffa":{"display":1487,"mu":24.6872,"sigma":0.5}}},
+    {"strategy": "Steady", "version": "1", "name": "Steady-RG", "description": "Bids what its hand is worth and plays to land on that number. No tricks up its sleeve, and no memory for the last one.", "ratings": {"rage:ffa":{"display":1500,"mu":25.0,"sigma":0.5}}},
+    {"strategy": "Fibber", "version": "1", "name": "Fibber-RG", "description": "Has never seen a red card in its life, officer. Breaks the rules whenever it helps and nobody can be sure."},
+    {"strategy": "Skeptic", "version": "1", "name": "Skeptic-RG", "description": "Believes nobody. Counts how many cards of the led color are missing and asks to see your hand."},
+    {"strategy": "Spoiler", "version": "1", "name": "Spoiler-RG", "description": "Reads everyone's bid and works against it. Nothing makes it happier than handing a trick to someone who has enough.", "ratings": {"rage:ffa":{"display":1506,"mu":25.1473,"sigma":0.5}}},
+    {"strategy": "Counter", "version": "1", "name": "Counter-RG", "description": "Remembers every card that has been played, so it knows when its nine has become the highest one left.", "ratings": {"rage:ffa":{"display":1512,"mu":25.2887,"sigma":0.5}}},
+    {"strategy": "Mastermind", "version": "1", "name": "Mastermind-RG", "description": "Imagines hundreds of ways the hidden cards could lie, plays each of them to the end, and does what works out best on average.", "ratings": {"rage:ffa":{"display":1654,"mu":28.8488,"sigma":0.5}}}
+  ]
+}

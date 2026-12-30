@@ -504,7 +504,7 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
           await page.setViewportSize({ width, height: 1000 });
           await page.goto(`${accounts}/settings`);
           await expect(page.locator("#identity")).toHaveText("Guest-test");
-          await expect(page.getByRole("checkbox")).toHaveCount(7);
+          await expect(page.getByRole("checkbox")).toHaveCount(8);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
           if (process.env.ACCOUNTS_SCREENSHOT_DIR && test.info().project.name === "chromium") {
             await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/accounts-settings-after-${colorScheme}-${width}.png`, fullPage: true });

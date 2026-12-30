@@ -1,0 +1,346 @@
+{
+  "format_version": 1,
+  "algo_version": "skillratings-0.29.3/adapter-1",
+  "pool": "rage:ffa",
+  "engine_build": "rage-server/0.1.0",
+  "rules_version": "1",
+  "fitting_games": 160000,
+  "held_out_games": 4000,
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "held_out_seed": 1000,
+  "spec": {
+    "model": "weng_lin",
+    "parameters": [
+      {
+        "id": "Random",
+        "kind": "bot"
+      },
+      {
+        "id": "Hothead",
+        "kind": "bot"
+      },
+      {
+        "id": "Monk",
+        "kind": "bot"
+      },
+      {
+        "id": "Steady",
+        "kind": "bot"
+      },
+      {
+        "id": "Spoiler",
+        "kind": "bot"
+      },
+      {
+        "id": "Counter",
+        "kind": "bot"
+      },
+      {
+        "id": "Mastermind",
+        "kind": "bot"
+      }
+    ],
+    "anchor": 3
+  },
+  "fit": {
+    "estimates": [
+      {
+        "id": "Random",
+        "kind": "bot",
+        "latent": 1.8288749138685734,
+        "standard_error": 0.04612901322457445,
+        "interval_95": [
+          1.7384620479484074,
+          1.9192877797887393
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Hothead",
+        "kind": "bot",
+        "latent": 23.043002116972584,
+        "standard_error": 0.01742127380589555,
+        "interval_95": [
+          23.00885642031303,
+          23.077147813632138
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Monk",
+        "kind": "bot",
+        "latent": 24.687178256282078,
+        "standard_error": 0.017236211053129443,
+        "interval_95": [
+          24.653395282617943,
+          24.720961229946212
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Steady",
+        "kind": "bot",
+        "latent": 25.0,
+        "standard_error": 0.0,
+        "interval_95": [
+          25.0,
+          25.0
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Spoiler",
+        "kind": "bot",
+        "latent": 25.147306664144068,
+        "standard_error": 0.017257565034564545,
+        "interval_95": [
+          25.11348183667632,
+          25.181131491611815
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Counter",
+        "kind": "bot",
+        "latent": 25.288747290535916,
+        "standard_error": 0.01726114080546122,
+        "interval_95": [
+          25.254915454557214,
+          25.32257912651462
+        ],
+        "fixed_uncertainty": 0.5
+      },
+      {
+        "id": "Mastermind",
+        "kind": "bot",
+        "latent": 28.848751980503113,
+        "standard_error": 0.01781190402029952,
+        "interval_95": [
+          28.813840648623327,
+          28.8836633123829
+        ],
+        "fixed_uncertainty": 0.5
+      }
+    ],
+    "iterations": 8,
+    "penalized_log_likelihood": -1661993.4709928802
+  },
+  "excluded_strategies": [],
+  "win_rates": [
+    {
+      "parameter_id": "Random",
+      "games": 4266,
+      "wins": 57.5
+    },
+    {
+      "parameter_id": "Hothead",
+      "games": 4272,
+      "wins": 687.8333333333334
+    },
+    {
+      "parameter_id": "Monk",
+      "games": 4287,
+      "wins": 930.5
+    },
+    {
+      "parameter_id": "Steady",
+      "games": 4321,
+      "wins": 854.6666666666667
+    },
+    {
+      "parameter_id": "Spoiler",
+      "games": 4251,
+      "wins": 895.3333333333334
+    },
+    {
+      "parameter_id": "Counter",
+      "games": 4211,
+      "wins": 971.0
+    },
+    {
+      "parameter_id": "Mastermind",
+      "games": 4389,
+      "wins": 1603.1666666666665
+    }
+  ],
+  "acceptance": {
+    "held_out_cells": [
+      {
+        "id": "Random",
+        "games": 2071,
+        "observed": 0.02107296137339056,
+        "predicted": 0.01886367627047922
+      },
+      {
+        "id": "Hothead",
+        "games": 2061,
+        "observed": 0.4856405560642637,
+        "predicted": 0.4831594265255861
+      },
+      {
+        "id": "Monk",
+        "games": 2016,
+        "observed": 0.5402872657207918,
+        "predicted": 0.550616467289014
+      },
+      {
+        "id": "Steady",
+        "games": 2050,
+        "observed": 0.5660488626790228,
+        "predicted": 0.5663420736476534
+      },
+      {
+        "id": "Spoiler",
+        "games": 2056,
+        "observed": 0.5705787371462565,
+        "predicted": 0.5710089895150295
+      },
+      {
+        "id": "Counter",
+        "games": 2055,
+        "observed": 0.5814795874882809,
+        "predicted": 0.5806122936212289
+      },
+      {
+        "id": "Mastermind",
+        "games": 2026,
+        "observed": 0.729178947368421,
+        "predicted": 0.7240621408178706
+      }
+    ],
+    "held_out_log_loss": 0.5070180823173028,
+    "equal_strength_log_loss": 0.6931471805599453,
+    "probe": {
+      "parameter_id": "Mastermind",
+      "games": 400,
+      "final_display": 1677.3955277095847,
+      "fitted_display": 1653.9500792201245,
+      "final_rd": 31.575870876368963
+    },
+    "synthetic_recovery": [
+      {
+        "parameter_id": "Random",
+        "truth": 1.8288749138685734,
+        "fitted": 1.8024291579912146,
+        "standard_error": 0.0461989822754307
+      },
+      {
+        "parameter_id": "Hothead",
+        "truth": 23.043002116972584,
+        "fitted": 23.03995303477889,
+        "standard_error": 0.017404700087688543
+      },
+      {
+        "parameter_id": "Monk",
+        "truth": 24.687178256282078,
+        "fitted": 24.7009973323222,
+        "standard_error": 0.017285799408988004
+      },
+      {
+        "parameter_id": "Steady",
+        "truth": 25.0,
+        "fitted": 25.0,
+        "standard_error": 0.0
+      },
+      {
+        "parameter_id": "Spoiler",
+        "truth": 25.147306664144068,
+        "fitted": 25.119737890331287,
+        "standard_error": 0.017268377635949215
+      },
+      {
+        "parameter_id": "Counter",
+        "truth": 25.288747290535916,
+        "fitted": 25.259157214804215,
+        "standard_error": 0.017256841953544304
+      },
+      {
+        "parameter_id": "Mastermind",
+        "truth": 28.848751980503113,
+        "fitted": 28.832838272267736,
+        "standard_error": 0.017845363678236914
+      }
+    ],
+    "golden_games": 500,
+    "golden_sha256": "180511298f30ae18fff487dbfceac560b6f9428e4652eb914a380c522faff2db",
+    "repeated_golden_sha256": "180511298f30ae18fff487dbfceac560b6f9428e4652eb914a380c522faff2db",
+    "seed_spreads": [
+      {
+        "parameter_id": "Random",
+        "estimates": [
+          1.8989676127208606,
+          2.0311533275129863,
+          1.6706965449409406,
+          1.95284567529937,
+          1.5857673293757613
+        ]
+      },
+      {
+        "parameter_id": "Hothead",
+        "estimates": [
+          23.021389123829593,
+          23.046534772023858,
+          23.061945376838487,
+          23.077578733078735,
+          23.00782322924049
+        ]
+      },
+      {
+        "parameter_id": "Monk",
+        "estimates": [
+          24.70028200414436,
+          24.734927393546013,
+          24.718927500478603,
+          24.705663007359323,
+          24.57558652610342
+        ]
+      },
+      {
+        "parameter_id": "Steady",
+        "estimates": [
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0
+        ]
+      },
+      {
+        "parameter_id": "Spoiler",
+        "estimates": [
+          25.09611055911894,
+          25.234171871663897,
+          25.091989132608806,
+          25.123789975191183,
+          25.190506743494623
+        ]
+      },
+      {
+        "parameter_id": "Counter",
+        "estimates": [
+          25.3403590138812,
+          25.245230529517034,
+          25.374737284198094,
+          25.24628823119462,
+          25.239496560546645
+        ]
+      },
+      {
+        "parameter_id": "Mastermind",
+        "estimates": [
+          28.829638398116455,
+          28.84693042053029,
+          28.802439338830997,
+          28.974836773350013,
+          28.790857940727022
+        ]
+      }
+    ]
+  }
+}
