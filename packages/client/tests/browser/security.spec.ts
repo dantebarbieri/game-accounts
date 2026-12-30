@@ -128,6 +128,11 @@ test.beforeEach(async ({ context, request }) => {
       method: route.request().method(), headers,
       ...(route.request().postData() ? { body: route.request().postData() } : {})
     });
+    // WebKit on Linux also drops cookies set by an intercepted response inside a frame.
+    const [, name, value] = /^([^=]+)=([^;]*)/.exec(response.headers.get("set-cookie") ?? "") ?? [];
+    if (name && test.info().project.name === "webkit") {
+      await context.addCookies([{ name, value, url: url.origin, httpOnly: true, secure: true, sameSite: "Lax" }]);
+    }
     if (url.pathname === "/v1/events") {
       await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream", "Access-Control-Allow-Origin": "*" }, body: "id: 1\nevent: your_turn\ndata: {\"match\":\"test\"}\n\n" });
       await response.body?.cancel();
