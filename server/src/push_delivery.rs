@@ -99,15 +99,25 @@ async fn send(
         payload,
     )
     .await;
+    if let Ok(status) = &result
+        && [404, 410].contains(&status.as_u16())
+    {
+        // Push services can answer this for the first seconds of a subscription;
+        // until it has settled, it only counts as a failure.
+        let gone = sqlx::query(
+            "DELETE FROM push_subscriptions WHERE id=$1 AND created_at<now()-interval '10 minutes'",
+        )
+        .bind(id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+        if gone > 0 {
+            return Ok(());
+        }
+    }
     match result {
         Ok(status) if status.is_success() => {
             sqlx::query("UPDATE push_subscriptions SET failures=0,last_ok_at=now() WHERE id=$1")
-                .bind(id)
-                .execute(&state.db)
-                .await?;
-        }
-        Ok(status) if status.as_u16() == 404 || status.as_u16() == 410 => {
-            sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
                 .bind(id)
                 .execute(&state.db)
                 .await?;
