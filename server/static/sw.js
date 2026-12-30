@@ -4,9 +4,10 @@ const games = {
   skyjo: "https://skyjo.danteb.com",
   fivecrowns: "https://fivecrowns.danteb.com",
   flip7: "https://flip7.danteb.com",
+  rage: "https://rage.danteb.com",
   stratego: "https://stratego.danteb.com"
 };
-const names = { pandemic: "Pandemic", sorry: "Sorry!", skyjo: "Skyjo", fivecrowns: "Five Crowns", flip7: "Flip 7", stratego: "Stratego" };
+const names = { pandemic: "Pandemic", sorry: "Sorry!", skyjo: "Skyjo", fivecrowns: "Five Crowns", flip7: "Flip 7", rage: "Rage", stratego: "Stratego" };
 // Nothing is cached, so a new version can take over right away.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("push", event => {

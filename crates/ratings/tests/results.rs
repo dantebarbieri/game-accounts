@@ -175,6 +175,7 @@ fn source_full_account_and_bot_rules_are_frozen_at_open() {
         (Pool::FiveCrowns, 4),
         (Pool::FiveCrownsJanet, 4),
         (Pool::Flip7, 4),
+        (Pool::Rage, 4),
         (Pool::SorryPlayOut, 4),
         (Pool::Pandemic, 4),
     ] {
@@ -248,6 +249,7 @@ fn card_game_seat_counts_match_their_tables() {
     for (pool, most) in [
         (Pool::Skyjo, 8),
         (Pool::Flip7, 8),
+        (Pool::Rage, 8),
         (Pool::FiveCrowns, 7),
         (Pool::FiveCrownsJanet, 7),
     ] {

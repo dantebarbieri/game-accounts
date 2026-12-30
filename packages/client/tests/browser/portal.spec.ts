@@ -18,7 +18,9 @@ test.afterEach(({ context }) => context.unrouteAll({ behavior: "ignoreErrors" })
 test("a guest can pick any game, continue one and find sign-in", async ({ page }) => {
   await page.goto(accounts);
   const games = page.locator("#games > li");
-  await expect(games).toHaveCount(6);
+  await expect(games).toHaveCount(7);
+  await expect(games.nth(4)).toContainText("Rage");
+  await expect(page.getByRole("link", { name: "Play Rage" })).toHaveAttribute("href", "https://rage.danteb.test");
   await expect(games.first()).toContainText("Skyjo");
   await expect(page.locator("#games a").first()).toHaveAttribute("href", "https://skyjo.danteb.test");
   await expect(page.locator("#active a")).toHaveAttribute("href", "https://stratego.danteb.test/rooms/ABC");
@@ -36,6 +38,34 @@ test("a guest can pick any game, continue one and find sign-in", async ({ page }
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 700 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
+});
+test("rows of games stay balanced, also without the newest game", async ({ page }) => {
+  let without = "";
+  await page.route(`${accounts}/v1/config`, async route => {
+    const config = await (await route.fetch({ url: "http://localhost:4310/v1/config" })).json();
+    config.game_options = config.game_options.filter((game: { id: string }) => game.id !== without);
+    return route.fulfill({ json: config });
+  });
+  for (const [missing, width, rows] of [["", 1280, [4, 3]], ["", 900, [4, 3]], ["", 768, [2, 2, 2, 1]], ["rage", 1280, [3, 3]], ["rage", 768, [2, 2, 2]]] as const) {
+    without = missing;
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(accounts);
+    await expect(page.locator("#games .together:visible")).toHaveCount(missing ? 6 : 7);
+    const tiles = await page.locator("#games > li").evaluateAll(all => all.map(tile => {
+      const { x, y, width } = tile.getBoundingClientRect();
+      return { x, y: Math.round(y), width, fits: tile.scrollWidth <= tile.clientWidth };
+    }));
+    const lines = [...new Set(tiles.map(tile => tile.y))].map(y => tiles.filter(tile => tile.y === y));
+    expect(lines.map(line => line.length)).toEqual(rows);
+    for (const line of lines) {
+      // Every row is centered on the page.
+      expect(Math.abs(line[0].x + line.at(-1)!.x + line[0].width - await page.evaluate(() => document.documentElement.clientWidth))).toBeLessThan(2);
+      for (const tile of line) {
+        expect(Math.abs(tile.width - tiles[0].width)).toBeLessThan(1);
+        expect(tile.fits).toBe(true);
+      }
     }
   }
 });

@@ -17,6 +17,7 @@ pub enum Pool {
     FiveCrowns,
     FiveCrownsJanet,
     Flip7,
+    Rage,
     SorryPlayOut,
     Pandemic,
 }
@@ -32,13 +33,14 @@ impl Pool {
             Self::FiveCrowns => "fivecrowns:ffa",
             Self::FiveCrownsJanet => "fivecrowns:janet-ffa",
             Self::Flip7 => "flip7:ffa",
+            Self::Rage => "rage:ffa",
             Self::SorryPlayOut => "sorry:ffa4-playout",
             Self::Pandemic => "pandemic:coop",
         }
     }
     pub fn seat_count_valid(self, n: usize) -> bool {
         match self {
-            Self::Skyjo | Self::Flip7 => (2..=8).contains(&n),
+            Self::Skyjo | Self::Flip7 | Self::Rage => (2..=8).contains(&n),
             Self::FiveCrowns | Self::FiveCrownsJanet => (2..=7).contains(&n),
             Self::SorryPlayOut => n == 4,
             Self::Pandemic => (2..=6).contains(&n),

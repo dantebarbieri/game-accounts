@@ -10,6 +10,7 @@ const DETAILS = {
   sorry: { about: "Race your pawns home and bump everyone else.", players: "2-4 players" },
   fivecrowns: { about: "Collect sets and runs. The wild card changes every round.", players: "2-7 players" },
   flip7: { about: "Take one more card, or stop while you're ahead?", players: "2-8 players" },
+  rage: { about: "Guess how many tricks you'll win, then win exactly that many.", players: "2-8 players" },
   stratego: { about: "Hide your army and capture the other side.", players: "2 players" },
   pandemic: { about: "Work as a team to stop four diseases.", players: "2-6 players, same team" }
 };

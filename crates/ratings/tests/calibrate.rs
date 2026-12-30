@@ -368,3 +368,14 @@ fn malformed_fits_fail_and_sparse_heldout_cells_are_reported_not_rejected() {
     }
     .passes());
 }
+
+#[test]
+fn the_calibration_file_from_rage_is_accepted() {
+    let file: CalibrationFile = serde_json::from_str(include_str!(
+        "../../../server/tests/fixtures/rage/calibration.json"
+    ))
+    .unwrap();
+    assert_eq!(file.pool, "rage:ffa");
+    validate_import(&file, "rage-server/0.1.0", "1").unwrap();
+    assert!(validate_import(&file, "rage-server/0.1.0", "2").is_err());
+}

@@ -25,6 +25,7 @@ const CREDENTIAL: &str = "test-game-credential-256-bit-value";
 const OTHER: &str = "other-game-credential-256-bit-value";
 const FIVE_CROWNS: &str = "fivecrowns-test-credential-256-bit-value";
 const FLIP7: &str = "flip7-test-credential-256-bit-value";
+const RAGE: &str = "rage-test-credential-256-bit-value";
 
 async fn setup(db: PgPool) -> AppState {
     for (id, credential) in [
@@ -33,6 +34,7 @@ async fn setup(db: PgPool) -> AppState {
         ("pandemic", "pandemic-test-credential-256-bit-value"),
         ("fivecrowns", FIVE_CROWNS),
         ("flip7", FLIP7),
+        ("rage", RAGE),
     ] {
         sqlx::query(
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$1,$2,$3)",
@@ -425,6 +427,8 @@ async fn bot_seats_are_casual_in_every_pool_including_old_pandemic_opens(db: PgP
         ("fivecrowns", FIVE_CROWNS, "fivecrowns:janet-casual", 3),
         ("flip7", FLIP7, "flip7:ffa", 8),
         ("flip7", FLIP7, "flip7:casual", 3),
+        ("rage", RAGE, "rage:ffa", 8),
+        ("rage", RAGE, "rage:casual", 3),
         ("sorry", OTHER, "sorry:ffa4-playout", 4),
         ("sorry", OTHER, "sorry:casual-playout", 4),
         (
@@ -1195,7 +1199,7 @@ async fn abandon_preserves_sorry_locked_places_and_forfeit_loss(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn five_crowns_and_flip_7_queue_and_rate_in_separate_pools(db: PgPool) {
+async fn card_games_queue_and_rate_in_separate_pools(db: PgPool) {
     let state = setup(db).await;
     state.auth.initialize_keys().await.unwrap();
     let public = http::public_routes().with_state(state.clone());
@@ -1211,6 +1215,7 @@ async fn five_crowns_and_flip_7_queue_and_rate_in_separate_pools(db: PgPool) {
         ("fivecrowns", FIVE_CROWNS, "standard", "fivecrowns:ffa"),
         ("fivecrowns", FIVE_CROWNS, "janet", "fivecrowns:janet-ffa"),
         ("flip7", FLIP7, "standard", "flip7:ffa"),
+        ("rage", RAGE, "standard", "rage:ffa"),
     ];
     for (index, (game, credential, variant, pool)) in pools.into_iter().enumerate() {
         for token in &tokens {
@@ -1285,7 +1290,7 @@ async fn five_crowns_and_flip_7_queue_and_rate_in_separate_pools(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn five_crowns_and_flip_7_reject_foreign_pools_and_extra_seats(db: PgPool) {
+async fn card_games_reject_foreign_pools_and_extra_seats(db: PgPool) {
     let state = setup(db).await;
     let router = http::internal_routes().with_state(state.clone());
     let mut ids = Vec::new();
@@ -1319,6 +1324,9 @@ async fn five_crowns_and_flip_7_reject_foreign_pools_and_extra_seats(db: PgPool)
             4,
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
+        (RAGE, "rage:casual", 8, StatusCode::OK),
+        (RAGE, "flip7:ffa", 4, StatusCode::UNPROCESSABLE_ENTITY),
+        (FLIP7, "rage:ffa", 4, StatusCode::UNPROCESSABLE_ENTITY),
     ] {
         let mut body = open_body(&ids[..seats]);
         body["pool"] = json!(pool);
@@ -1551,5 +1559,311 @@ async fn invite_alerts_and_turn_reminders_are_separate_choices(db: PgPool) {
             stored,
             (games.iter().map(|g| g.to_string()).collect(), invites)
         );
+    }
+}
+
+/// Runs the real admin command against this test's database.
+fn admin(db: &PgPool, args: &[&str]) -> std::process::Output {
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.set_path(db.connect_options().get_database().unwrap());
+    std::process::Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+        .args(args)
+        .env("DATABASE_URL", url.as_str())
+        .env("ACCOUNTS_ENGINE_BUILD_RAGE", "rage-server/0.1.0")
+        .env("ACCOUNTS_RULES_VERSION_RAGE", "1")
+        .output()
+        .unwrap()
+}
+
+/// Queues four new players for a rated game of Rage and has them accept it.
+async fn matched_for_rage(state: &AppState) -> (Uuid, Vec<Uuid>) {
+    let public = http::public_routes().with_state(state.clone());
+    let mut players = Vec::new();
+    let mut tokens = Vec::new();
+    for _ in 0..4 {
+        let id = account(state).await;
+        let token = bearer(state, id).await;
+        let (status, value) = call(
+            public.clone(),
+            "POST",
+            "/v1/matchmaking/queue",
+            json!({"game":"rage","pool":"rage:ffa","variant":"standard","rated":true,"rules_version":"1"}),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        players.push(id);
+        tokens.push(token);
+    }
+    accounts_server::matchmaking::tick(state).await.unwrap();
+    for token in &tokens {
+        let (_, value) = call(
+            public.clone(),
+            "GET",
+            "/v1/matchmaking/state",
+            json!({}),
+            token,
+        )
+        .await;
+        let path = format!(
+            "/v1/matchmaking/requests/{}/accept",
+            value["request_id"].as_str().unwrap()
+        );
+        let (status, _) = call(public.clone(), "POST", &path, json!({}), token).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let event: Value = sqlx::query_scalar(
+        "SELECT payload FROM events WHERE game_id='rage' AND kind='CreateRoom' ORDER BY seq DESC LIMIT 1",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    // rage-server refuses anything else.
+    for (key, value) in [
+        ("pool", json!("rage:ffa")),
+        ("variant", json!("standard")),
+        ("rules_version", json!("1")),
+        ("rated", json!(true)),
+        ("start", json!("on_join")),
+        ("time_control", json!({"realtime":{"turn_secs":60}})),
+    ] {
+        assert_eq!(event[key], value, "{key}");
+    }
+    let seats = event["seats"].as_array().unwrap();
+    let players = (0..players.len())
+        .map(|i| {
+            assert_eq!(seats[i]["seat"], json!(i));
+            seats[i]["account_id"].as_str().unwrap().parse().unwrap()
+        })
+        .collect();
+    (
+        event["request_id"].as_str().unwrap().parse().unwrap(),
+        players,
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn everything_the_rage_server_sends_is_accepted(db: PgPool) {
+    let mut state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let mut config = (*state.config).clone();
+    config.games.push(GameConfig {
+        id: "rage".into(),
+        display_name: "Rage".into(),
+        origin: "https://rage.example.test".into(),
+        credential_file: "unused".into(),
+    });
+    state.config = Arc::new(config);
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rage");
+    for args in [
+        ["bots", "sync", "--manifest", "bots.json"].as_slice(),
+        ["calibration", "import", "calibration.json"].as_slice(),
+    ] {
+        let file = format!("{fixtures}/{}", args.last().unwrap());
+        let args = [&args[..args.len() - 1], &[file.as_str()]].concat();
+        let output = admin(&state.db, &args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    let internal = http::internal_routes().with_state(state.clone());
+    let (_, bots) = call(
+        internal.clone(),
+        "GET",
+        "/internal/v1/bots",
+        Value::Null,
+        RAGE,
+    )
+    .await;
+    let bots = bots.as_array().unwrap();
+    assert_eq!(bots.len(), 9);
+    // Fibber and Skeptic play only with Challenges and have no rating.
+    let rated: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ratings WHERE pool='rage:ffa' AND fixed")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(rated, 7);
+
+    let games: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{fixtures}/requests.json")).unwrap(),
+    )
+    .unwrap();
+    for (name, requests) in games.as_object().unwrap() {
+        let queued = ["matched", "rated", "forfeit"].contains(&name.as_str());
+        let (request, players) = if queued {
+            matched_for_rage(&state).await
+        } else {
+            (Uuid::new_v4(), vec![account(&state).await])
+        };
+        let mut text = requests
+            .to_string()
+            .replace("{request}", &request.to_string())
+            .replace("{match}", &Uuid::new_v4().to_string())
+            .replace("{now}", &Utc::now().to_rfc3339())
+            .replace(
+                "{started}",
+                &(Utc::now() - Duration::minutes(15)).to_rfc3339(),
+            );
+        for (i, id) in players.iter().enumerate() {
+            text = text.replace(&format!("{{player{i}}}"), &id.to_string());
+        }
+        for bot in bots {
+            text = text.replace(
+                &format!("{{{}}}", bot["strategy"].as_str().unwrap()),
+                bot["account_id"].as_str().unwrap(),
+            );
+        }
+        let requests: Vec<Value> = serde_json::from_str(&text).unwrap();
+        if queued && name != "matched" {
+            state
+                .queue
+                .lock()
+                .await
+                .created(
+                    request,
+                    "rage",
+                    requests[0]["body"]["room_code"].as_str().unwrap(),
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        for r in requests {
+            let path = r["path"].as_str().unwrap();
+            let method = r["method"].as_str().unwrap();
+            let (status, value) =
+                call(internal.clone(), method, path, r["body"].clone(), RAGE).await;
+            assert_eq!(status, StatusCode::OK, "{name} {path}: {value}");
+            if method == "PUT" && path.contains("/matches/") {
+                assert_eq!(value["rated_at_open"], queued, "{name}: {value}");
+            } else if path.contains("/history/") {
+                assert_eq!(value["status"], "stored", "{name}");
+            } else if path.ends_with("/result") {
+                assert_eq!(value["rated"], queued, "{name}: {value}");
+            }
+        }
+        if name == "rated" {
+            // Seat 0 lost with a negative total; seats 1 and 3 share the win.
+            let public = http::public_routes().with_state(state.clone());
+            for (seat, result, score) in [(0, "loss", -29.0), (1, "draw", -4.0), (3, "draw", -4.0)]
+            {
+                let token = bearer(&state, players[seat]).await;
+                let (_, page) = call(
+                    public.clone(),
+                    "GET",
+                    "/v1/me/history?score_max=-1",
+                    Value::Null,
+                    &token,
+                )
+                .await;
+                let game = &page["items"][0];
+                assert_eq!(game["result"], result, "{page}");
+                assert_eq!(game["score"], score);
+                assert_eq!(game["score_order"], "desc");
+            }
+            let ratings: Vec<f64> = sqlx::query_scalar(
+                "SELECT r.r FROM ratings r JOIN unnest($1::uuid[]) WITH ORDINALITY p(id,n) ON p.id=r.account_id WHERE pool='rage:ffa' ORDER BY n",
+            )
+            .bind(&players)
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+            assert!(ratings[0] < ratings[2] && ratings[2] < ratings[1]);
+            assert_eq!(ratings[1], ratings[3]);
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rage_groups_shrink_while_waiting_and_meet_at_a_party_link(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let host = bearer(&state, account(&state).await).await;
+    let (status, link) = call(
+        public.clone(),
+        "POST",
+        "/v1/parties",
+        json!({"game":"rage"}),
+        &host,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{link}");
+    let id = link["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("https://rage.example.test/party/")
+        .unwrap();
+    assert!(Uuid::parse_str(id).is_ok());
+    let (status, value) = call(
+        public,
+        "POST",
+        "/v1/matchmaking/casual",
+        json!({"game":"rage"}),
+        &host,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    for (players, waited, matched) in [
+        (4, 0, true),
+        (3, 25, false),
+        (3, 31, true),
+        (2, 55, false),
+        (2, 61, true),
+    ] {
+        let mut queue = Matchmaker::default();
+        let joined = Utc::now() - Duration::seconds(waited);
+        for _ in 0..players {
+            let player = account(&state).await;
+            queue.entries.insert(
+                player,
+                Entry {
+                    account: player,
+                    partition: Partition {
+                        game: "rage".into(),
+                        variant: "standard".into(),
+                        pool: "rage:ffa".into(),
+                        rated: true,
+                        rules_version: "1".into(),
+                    },
+                    rating: 1500.,
+                    deviation: 350.,
+                    joined,
+                    connected: Utc::now(),
+                },
+            );
+        }
+        *state.queue.lock().await = queue;
+        accounts_server::matchmaking::tick(&state).await.unwrap();
+        assert_eq!(
+            state.queue.lock().await.requests.len(),
+            usize::from(matched),
+            "{players} players after {waited} seconds"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_game_that_is_not_set_up_is_politely_refused(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    sqlx::query("DELETE FROM games WHERE id='rage'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let public = http::public_routes().with_state(state.clone());
+    let token = bearer(&state, account(&state).await).await;
+    let (_, config) = call(public.clone(), "GET", "/v1/config", Value::Null, "").await;
+    assert!(!config.to_string().contains("rage"));
+    for (path, body) in [
+        ("/v1/parties", json!({"game":"rage"})),
+        ("/v1/matchmaking/casual", json!({"game":"rage"})),
+        (
+            "/v1/matchmaking/queue",
+            json!({"game":"rage","pool":"rage:casual","variant":"standard","rated":false,"rules_version":"1"}),
+        ),
+    ] {
+        let (status, value) = call(public.clone(), "POST", path, body, &token).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {value}");
+        assert_eq!(value["error"], "game_draining");
     }
 }

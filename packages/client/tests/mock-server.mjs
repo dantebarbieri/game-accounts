@@ -20,7 +20,7 @@ for (const port of [4310, 4311, 4312, 4313]) {
     if (url.pathname === "/reset") { guest = active = maxActive = calls = generation = sseConnections = cookiesSet = 0; stale = url.searchParams.has("stale"); return json({ ok: true }); }
     if (url.pathname === "/metrics") return json({ guest, maxActive, calls, generation, sseConnections, cookiesSet });
     if (url.pathname === "/v1/config") return json({ games: origins, providers: [], game_options: [
-      ...[["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"]].map(([id, name]) => ({ id, name, origin: `https://${id}.danteb.test`, matchmaking: id !== "pandemic" }))
+      ...[["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"],["rage","Rage"]].map(([id, name]) => ({ id, name, origin: `https://${id}.danteb.test`, matchmaking: id !== "pandemic" }))
     ] });
     if (url.pathname === "/v1/me") return json({ id:"guest-1",name:"Guest-test",kind:"guest",flag:null,ratings:[] });
     if (url.pathname === "/v1/auth/methods/list") return json({ methods:[] });

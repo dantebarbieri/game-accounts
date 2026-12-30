@@ -24,7 +24,7 @@ pub fn create_event(r: &Request) -> Value {
 /// iPhones keep that from the game's page.
 const PARTY_POOL: &str = "party";
 pub fn party_partition(game: &str) -> Option<Partition> {
-    ["stratego", "skyjo", "fivecrowns", "flip7", "sorry"]
+    ["stratego", "skyjo", "fivecrowns", "flip7", "rage", "sorry"]
         .contains(&game)
         .then(|| Partition {
             game: game.into(),
@@ -69,6 +69,7 @@ pub async fn enqueue(
         ]
         .contains(&partition.pool.as_str()),
         "flip7" => ["flip7:ffa", "flip7:casual"].contains(&partition.pool.as_str()),
+        "rage" => ["rage:ffa", "rage:casual"].contains(&partition.pool.as_str()),
         "sorry" => {
             ["sorry:ffa4-playout", "sorry:casual-playout"].contains(&partition.pool.as_str())
         }
@@ -84,6 +85,7 @@ pub async fn enqueue(
                     | "fivecrowns:ffa"
                     | "fivecrowns:janet-ffa"
                     | "flip7:ffa"
+                    | "rage:ffa"
                     | "sorry:ffa4-playout"
             )
     {
@@ -110,8 +112,9 @@ async fn join_queue(
     }
     let accepting: bool = sqlx::query_scalar("SELECT accepting_new FROM games WHERE id=$1")
         .bind(&partition.game)
-        .fetch_one(&state.db)
-        .await?;
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or(false);
     if !accepting {
         return Err(ApiError::conflict("game_draining"));
     }
@@ -335,7 +338,8 @@ pub async fn tick(state: &AppState) -> ApiResult<()> {
         }
         let target = if entry.partition.game == "sorry" {
             4
-        } else if ["skyjo", "fivecrowns", "flip7"].contains(&entry.partition.game.as_str()) {
+        } else if ["skyjo", "fivecrowns", "flip7", "rage"].contains(&entry.partition.game.as_str())
+        {
             let mut wait = (now - entry.joined).num_seconds();
             // Settle for fewer players sooner: friends can still join a party.
             if entry.partition.pool == PARTY_POOL {
