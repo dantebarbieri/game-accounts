@@ -20,5 +20,5 @@ Your Svelte bundler compiles these components; no application CSS is required.
 `ResumeBanner` accepts an optional `game` filter. `accountStore(client)` adapts
 the shared client's subscription without starting it or owning its lifetime.
 Sign-in and upgrade run on accounts pages; the dialog offers a user-initiated
-first-party popup when embedded sessions are unavailable (required for WebKit).
+first-party popup when embedded sessions are unavailable (cookies turned off, or a blocked frame).
 No tokens are exposed by components or stored persistently.

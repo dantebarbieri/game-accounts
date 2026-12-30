@@ -17,7 +17,9 @@ if (popup && !peer) {
   document.getElementById("close-window").hidden = false;
 }
 // WebKit partitions Web Locks by top-level origin, including same-site sibling games.
+// The cookie is shared, so an embedded frame asks the server to leave it in place.
 const webkit = /AppleWebKit/i.test(navigator.userAgent) && !/(Chrome|Chromium|Edg|OPR|Firefox)\//i.test(navigator.userAgent);
+const unlocked = webkit && embedded;
 let boundOrigin, game, config, initialized, lastAccount, channels = new Map(), cache = new Map();
 const requests = new Map();
 const invalidation = new BroadcastChannel("accounts-session-invalidated");
@@ -67,7 +69,7 @@ async function cookieCall(action, scope) {
       try { return await fetchJson(`/v1/session/${action}`, {
         method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ embedder_origin: boundOrigin, scope })
+        body: JSON.stringify({ embedder_origin: boundOrigin, scope, ...(unlocked && { unlocked }) })
       }); } catch (error) {
         if (error instanceof AccountsError && error.status === 409 && attempt === 0) continue;
         throw error;
@@ -76,7 +78,7 @@ async function cookieCall(action, scope) {
   } finally { clearTimeout(timer); }
 }
 async function tokenFor(data) {
-  if (webkit && window.parent !== window) throw new AccountsError("first_party_required");
+  if (unlocked && !navigator.cookieEnabled) throw new AccountsError("first_party_required");
   if (!navigator.locks) throw new AccountsError("locks_required");
   return navigator.locks.request("acct-session", async () => {
     const scope = data.scope === "accounts" ? "accounts" : "game";

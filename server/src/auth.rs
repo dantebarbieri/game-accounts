@@ -33,6 +33,8 @@ pub const REFRESH_COOKIE: &str = "__Host-acct_rt";
 pub const FLOW_COOKIE: &str = "__Host-acct_flow";
 pub const ACCESS_TTL: i64 = 600;
 pub const GRACE_SECONDS: i64 = 30;
+/// How old a refresh token gets before a caller without the shared lock replaces it.
+pub const UNLOCKED_ROTATE_SECONDS: i64 = 86400;
 
 #[derive(Clone)]
 pub struct AuthState {
@@ -384,6 +386,10 @@ pub struct Account {
 pub struct SessionRequest {
     pub embedder_origin: String,
     pub scope: Scope,
+    /// The caller cannot take the lock shared by all games (embedded WebKit), so it
+    /// must leave the cookie alone unless the cookie is due for replacement.
+    #[serde(default)]
+    pub unlocked: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -569,6 +575,14 @@ pub fn rotation(
         Some(_) if next_rotated => Rotation::Stale,
         Some(_) => Rotation::Retry,
     }
+}
+
+/// Whether an unlocked caller goes on using its token. Responses to two such callers
+/// can arrive out of order, and a restored old cookie looks like token theft, so they
+/// change the cookie as rarely as keeping the session alive allows.
+fn unlocked_keeps_token(action: &Rotation, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    *action == Rotation::Rotate
+        && now.signed_duration_since(created_at) < Duration::seconds(UNLOCKED_ROTATE_SECONDS)
 }
 
 pub fn audience<'a>(state: &'a AuthState, request: &SessionRequest) -> ApiResult<&'a str> {
@@ -958,10 +972,12 @@ async fn rotate_session(
     {
         return Err(unauthorized());
     }
-    let row = sqlx::query("SELECT generation,rotated_at FROM refresh_tokens WHERE token_hash=$1")
-        .bind(&token_hash)
-        .fetch_one(&mut *tx)
-        .await?;
+    let row = sqlx::query(
+        "SELECT generation,rotated_at,created_at FROM refresh_tokens WHERE token_hash=$1",
+    )
+    .bind(&token_hash)
+    .fetch_one(&mut *tx)
+    .await?;
     let generation: i32 = row.get("generation");
     let next_generation = generation.checked_add(1).ok_or_else(internal)?;
     let next_row =
@@ -994,7 +1010,9 @@ async fn rotate_session(
         session.get("family_id"),
         next_generation,
     );
-    if action == Rotation::Rotate {
+    let keep = body.unlocked && unlocked_keeps_token(&action, row.get("created_at"), Utc::now());
+    let set_cookie = !body.unlocked || (action == Rotation::Rotate && !keep);
+    if action == Rotation::Rotate && !keep {
         sqlx::query("UPDATE refresh_tokens SET rotated_at=now() WHERE token_hash=$1")
             .bind(token_hash)
             .execute(&mut *tx)
@@ -1011,7 +1029,10 @@ async fn rotate_session(
     let age = lifetime(&account.kind);
     sqlx::query("UPDATE sessions SET expires_at=now()+make_interval(secs=>$2),last_used_at=now(),signing_kid=$3 WHERE id=$1")
         .bind(sid).bind(age as f64).bind(&state.keys.current_kid).execute(&mut *tx).await?;
-    let response = session_response(state, &mut tx, sid, account, aud, &next, age).await?;
+    let mut response = session_response(state, &mut tx, sid, account, aud, &next, age).await?;
+    if !set_cookie {
+        response.headers_mut().remove(header::SET_COOKIE);
+    }
     tx.commit().await?;
     Ok(response)
 }
@@ -1360,7 +1381,8 @@ pub(crate) mod tests {
                 &state,
                 &SessionRequest {
                     embedder_origin: "https://evil.example".into(),
-                    scope: Scope::Accounts
+                    scope: Scope::Accounts,
+                    unlocked: false,
                 }
             )
             .is_err()
@@ -1370,7 +1392,8 @@ pub(crate) mod tests {
                 &state,
                 &SessionRequest {
                     embedder_origin: "https://game.danteb.com".into(),
-                    scope: Scope::Game
+                    scope: Scope::Game,
+                    unlocked: false,
                 }
             )
             .unwrap(),
@@ -1622,6 +1645,7 @@ pub(crate) mod tests {
         let body = SessionRequest {
             embedder_origin: "https://game.danteb.com".into(),
             scope: Scope::Game,
+            unlocked: false,
         };
         let t1 = response_token(
             &rotate_session(&state, &refresh_headers(&t0), &body)
@@ -1688,6 +1712,7 @@ pub(crate) mod tests {
         let request = SessionRequest {
             embedder_origin: "https://game.danteb.com".into(),
             scope: Scope::Accounts,
+            unlocked: false,
         };
         let headers = refresh_headers(&token);
         let (a, b) = tokio::join!(
@@ -1702,5 +1727,96 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires DATABASE_URL and PostgreSQL database-creation privileges"]
+    async fn postgres_unlocked_refresh_leaves_a_recent_cookie_alone(pool: PgPool) {
+        let state = state(pool);
+        state.initialize_keys().await.unwrap();
+        let mut tx = state.db.begin().await.unwrap();
+        let account = create_guest(&mut tx).await.unwrap();
+        let (sid, t0, _) = create_session(&mut tx, &account, "current", None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let locked = SessionRequest {
+            embedder_origin: "https://game.danteb.com".into(),
+            scope: Scope::Game,
+            unlocked: false,
+        };
+        let unlocked = SessionRequest {
+            embedder_origin: "https://game.danteb.com".into(),
+            scope: Scope::Game,
+            unlocked: true,
+        };
+        let sets_cookie = |response: &Response| response.headers().contains_key(header::SET_COOKIE);
+
+        // Any number of games, in any order, for longer than the grace period.
+        for _ in 0..3 {
+            let response = rotate_session(&state, &refresh_headers(&t0), &unlocked)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!sets_cookie(&response));
+        }
+
+        // A page with the lock replaces it meanwhile: the old one works for the grace period.
+        let t1 = response_token(
+            &rotate_session(&state, &refresh_headers(&t0), &locked)
+                .await
+                .unwrap(),
+        );
+        assert_ne!(t0, t1);
+        let late = rotate_session(&state, &refresh_headers(&t0), &unlocked)
+            .await
+            .unwrap();
+        assert!(!sets_cookie(&late));
+
+        // An old one is replaced once, even by two games at the same moment.
+        sqlx::query(
+            "UPDATE refresh_tokens SET created_at=now()-interval '25 hours' WHERE token_hash=$1",
+        )
+        .bind(hash(&t1))
+        .execute(&state.db)
+        .await
+        .unwrap();
+        let headers = refresh_headers(&t1);
+        let (a, b) = tokio::join!(
+            rotate_session(&state, &headers, &unlocked),
+            rotate_session(&state, &headers, &unlocked)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(sets_cookie(&a) as u8 + sets_cookie(&b) as u8, 1);
+        let t2 = response_token(if sets_cookie(&a) { &a } else { &b });
+        assert_ne!(t1, t2);
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM refresh_tokens WHERE session_id=$1")
+                .bind(sid)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(count, 3);
+
+        // A replaced one is still treated as stolen after the grace period.
+        sqlx::query(
+            "UPDATE refresh_tokens SET rotated_at=now()-interval '31 seconds' WHERE token_hash=$1",
+        )
+        .bind(hash(&t1))
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            rotate_session(&state, &refresh_headers(&t1), &unlocked)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(
+            rotate_session(&state, &refresh_headers(&t2), &unlocked)
+                .await
+                .is_err()
+        );
     }
 }
