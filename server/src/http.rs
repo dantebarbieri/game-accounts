@@ -60,7 +60,28 @@ pub fn public_routes() -> Router<AppState> {
         .route("/v1/me/activity", get(crate::history::feed))
         .route("/v1/me/history", get(crate::history::list))
         .route("/v1/me/history/filters", get(crate::history::filters))
-        .route("/v1/me/history/{id}", get(crate::history::detail))
+        .route(
+            "/v1/me/history/{id}",
+            get(crate::history::detail).delete(crate::manual::unlink),
+        )
+        .route(
+            "/v1/me/manual-games",
+            get(crate::manual::list).post(crate::manual::save),
+        )
+        .route(
+            "/v1/me/manual-games/{client}",
+            get(crate::manual::get_one).delete(crate::manual::remove),
+        )
+        .route(
+            "/v1/me/manual-games/{client}/claim-links",
+            post(crate::manual::create_links).delete(crate::manual::revoke_links),
+        )
+        .route(
+            "/v1/me/manual-games/{client}/seats/{seat}",
+            delete(crate::manual::release_seat),
+        )
+        .route("/v1/manual-claims/check", post(crate::manual::check))
+        .route("/v1/manual-claims/claim", post(crate::manual::claim))
         .route("/v1/me/signout-everywhere", post(crate::admin::signout_all))
         .route(
             "/v1/friends",
@@ -106,6 +127,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/profiles/{id}", get(page))
         .route("/claim/skyjo", get(page))
         .route("/recover", get(page))
+        .route("/manual/claim", get(page))
         .route("/admin", get(page))
 }
 pub fn internal_routes() -> Router<AppState> {

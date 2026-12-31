@@ -21,3 +21,4 @@ dialog{width:min(520px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflo
 @media(max-width:640px){.login-choices{grid-template-columns:minmax(0,1fr)}}
 .card>.actions+.small,.card>.actions+.hint{margin-top:14px}.card>:last-child{margin-bottom:0}
 :root{--share-surface:var(--card);--share-text:var(--text);--share-muted:var(--muted);--share-line:var(--line);--share-accent:var(--accent);--share-on-accent:var(--bg);--share-error:var(--danger)}
+.manual-players{list-style:none;padding:0;margin:16px 0}.manual-players li{display:flex;justify-content:space-between;gap:16px;padding:10px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.manual-players li.current{background:var(--accent-bg);border-radius:10px;font-weight:700}

@@ -18,12 +18,12 @@ const report = error => {
   tell(accountErrorMessage(error), "error");
   document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
 };
-const PAGES = { "/": "home", "/accounts/settings": "settings", "/accounts/claim/skyjo": "claim", "/accounts/admin": "admin", "/accounts/history": "history", "/accounts/recover": "recover" };
+const PAGES = { "/": "home", "/accounts/settings": "settings", "/accounts/claim/skyjo": "claim", "/accounts/admin": "admin", "/accounts/history": "history", "/accounts/recover": "recover", "/accounts/manual/claim": "manual-claim" };
 const activePage = PAGES[location.pathname] ?? (location.pathname.startsWith("/accounts/profiles/") ? "public-profile" : "login");
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== activePage;
 });
-document.title = { home: "Play", settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", recover: "Get back into your account", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
+document.title = { home: "Play", settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", recover: "Get back into your account", "manual-claim": "Add a game to your history", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
 document.querySelector(`.site-nav a[href="${location.pathname}"]`)?.setAttribute("aria-current", "page");
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
@@ -80,7 +80,7 @@ function returnTo() {
   try {
     const url = new URL(requested, location.origin), [, game, ...rest] = url.pathname.split("/");
     if (url.href === location.origin + requested && !url.hash &&
-        (["/", "/accounts/settings", "/accounts/history"].includes(url.pathname) || rest.length && isGame(game))) return requested;
+        (["/", "/accounts/settings", "/accounts/history", "/accounts/manual/claim"].includes(url.pathname) || rest.length && isGame(game))) return requested;
   } catch { /* fall back below */ }
   return ["settings", "claim"].includes(activePage) ? "/accounts/settings" : "/";
 }
@@ -328,6 +328,68 @@ async function loadRecovery() {
     document.getElementById("recover-ready").hidden = false;
   } catch (error) { title.textContent = "This link cannot be used"; placeStatus(title); throw error; }
 }
+// A claim link's token is in the fragment, which never reaches a server or a sign-in's return
+// address. It waits in this tab while the visitor signs in.
+const MANUAL_KEY = "accounts:manual-claim";
+function manualToken() {
+  const fresh = location.hash.slice(1);
+  if (fresh) { sessionStorage.setItem(MANUAL_KEY, fresh); history.replaceState(null, "", location.pathname); }
+  return sessionStorage.getItem(MANUAL_KEY);
+}
+async function loadManualClaim() {
+  const title = document.getElementById("manual-title"), token = manualToken();
+  if (!token) { title.textContent = "This link is incomplete"; throw new AccountsError("claim_link_invalid"); }
+  if (!currentAccount) {
+    title.textContent = "Add this game to your history";
+    document.getElementById("manual-signed-out").hidden = false;
+    return;
+  }
+  let offer;
+  try { offer = await bearer("/v1/manual-claims/check", { token }, "POST"); }
+  catch (error) {
+    title.textContent = "This link cannot be used"; placeStatus(title);
+    if (error.code === "claim_link_invalid") sessionStorage.removeItem(MANUAL_KEY);
+    throw error;
+  }
+  const mine = offer.players.find(p => p.seat_id === offer.seat_id);
+  title.textContent = `Were you ${mine?.name ?? "this player"}?`;
+  document.getElementById("manual-game-title").textContent = `${offer.game_name} · ${new Date(offer.ended_at).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+  document.getElementById("manual-recorded").textContent = `Recorded by ${offer.recorded_by.name} · ${offer.rounds} ${offer.rounds === 1 ? "round" : "rounds"}${offer.score_order === "asc" ? " · lower is better" : ""}`;
+  const list = document.getElementById("manual-players");
+  list.replaceChildren(...[...offer.players].sort((a, b) => a.place - b.place).map(p => {
+    const li = document.createElement("li"), name = document.createElement("span"), total = document.createElement("strong");
+    name.textContent = `${p.place}. ${p.name}${p.seat_id === offer.seat_id ? " (this link)" : p.claimed ? " · claimed" : ""}`;
+    total.textContent = String(p.total);
+    if (p.seat_id === offer.seat_id) li.className = "current";
+    li.append(name, total);
+    return li;
+  }));
+  document.getElementById("manual-game").hidden = false;
+  const reason = document.getElementById("manual-reason"), button = document.getElementById("manual-claim");
+  if (offer.reason === "full_account_required") {
+    reason.textContent = `You are playing as the guest ${currentAccount.name}. Save it as an account first, then open this page again.`;
+    reason.append(" ", Object.assign(document.createElement("a"), { className: "text-link", href: "/accounts/login?op=upgrade&return_to=%2Faccounts%2Fmanual%2Fclaim", textContent: "Save your account" }));
+    reason.hidden = false;
+    return;
+  }
+  if (offer.reason === "already_in_game") {
+    reason.textContent = "You already have a seat in this game, so you cannot claim another.";
+    reason.hidden = false;
+    return;
+  }
+  button.textContent = `I was ${mine?.name ?? "this player"}: add it to my history`;
+  button.hidden = false;
+}
+action("#manual-claim", async button => {
+  await bearer("/v1/manual-claims/claim", { token: sessionStorage.getItem(MANUAL_KEY) }, "POST");
+  sessionStorage.removeItem(MANUAL_KEY);
+  button.hidden = true;
+  document.getElementById("manual-title").textContent = "Added to your history";
+  const link = Object.assign(document.createElement("a"), { className: "text-link", href: "/accounts/history", textContent: "See your history" });
+  tell("Done. The game is in your history, marked Manual. ");
+  status.append(link);
+});
+if (activePage === "manual-claim") window.addEventListener("hashchange", () => location.reload());
 // Pasting another link into the same tab only changes the fragment.
 if (activePage === "recover") window.addEventListener("hashchange", () => location.reload());
 async function loadPublicProfile() {
@@ -364,6 +426,7 @@ const ready = (async () => {
   await loadAccount();
   if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? [], configuration.vapid_public_key, shares);
   if (activePage === "recover") await loadRecovery();
+  if (activePage === "manual-claim") await loadManualClaim();
   if (activePage === "public-profile") await loadPublicProfile();
   if (!currentAccount) return;
   if (activePage === "settings") {

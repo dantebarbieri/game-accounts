@@ -12,10 +12,17 @@ export interface HistoryItem {
   place: number | null; score: number | null; scores: Record<string, number>; score_order: "asc" | "desc" | null;
   rated: boolean; duration_secs: number; variant: string; facets: Record<string, string | number | boolean>;
   seat: number; players: HistoryPlayer[]; replay_url: string | null; replay: HistoryReplay;
+  /** `manual` games were scored by hand: unverified, unrated, never replayable. */
+  source: HistorySource;
+  /** Who saved a manual game; null for verified games. */
+  recorded_by: { id: string; name: string | null } | null;
 }
+export type HistorySource = "report" | "match" | "manual";
 export interface HistoryDetail extends Omit<HistoryItem, "result" | "game_end" | "place" | "score" | "scores" | "facets" | "end"> {
   started_at: string | null; moves: number; end: "completed" | "abandoned"; pool: string;
-  rules_version: string; engine_build: string; metadata: Record<string, unknown>; source: "report" | "match";
+  rules_version: string; engine_build: string; metadata: Record<string, unknown>;
+  /** The sheet's players and rounds, for manual games only. */
+  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[] } | null;
 }
 export interface Page<T> { items: T[]; next_cursor: string | null }
 export interface HistoryFilter {
@@ -39,7 +46,7 @@ export type ActivityKind =
   | "friend_request_sent" | "friend_request_received" | "friend_accepted" | "friend_declined"
   | "friend_request_canceled" | "friend_removed" | "blocked" | "unblocked" | "game_finished"
   | "name_changed" | "sign_in_method_added" | "sign_in_method_removed" | "account_saved"
-  | "skyjo_claimed" | "signed_out_everywhere";
+  | "skyjo_claimed" | "signed_out_everywhere" | "manual_seat_claimed";
 export interface ActivityItem {
   id: number; kind: ActivityKind | string; other: { id: string; name: string | null } | null;
   game: string | null; game_name: string | null; history_id: string | null;
