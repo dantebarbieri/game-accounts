@@ -23,7 +23,7 @@ listener. Internal paths do not.
 |---|---|---|
 | Rust game servers | `game-accounts` | `0.2.0` |
 | Game calibration CLIs | `game-ratings` | `0.1.0` |
-| Browser code | `@danteb/accounts-client` | `0.4.1` |
+| Browser code | `@danteb/accounts-client` | `0.5.1` |
 | Svelte | `@danteb/accounts-svelte` | `0.2.1` |
 | React | `@danteb/accounts-react` | `0.2.0` |
 
@@ -240,6 +240,9 @@ abandoned and forfeited games and anonymous seats. Each game also serves
 contract, product rules and owner-only `/v1/me/history` and `/v1/me/activity`
 APIs are in [`docs/history.md`](docs/history.md). Players can make public links to
 finished replays; that contract is in [`docs/replay-links.md`](docs/replay-links.md).
+Games played in person and scored by hand can be saved from the browser, unverified
+and without a replay, and shared with the other players by claim links; see
+[`docs/manual-games.md`](docs/manual-games.md).
 
 ## Administration
 
@@ -434,6 +437,9 @@ pnpm build && pnpm check && pnpm test
 pnpm --filter @danteb/accounts-client test:browser:install
 pnpm --filter @danteb/accounts-client test:browser
 ```
+
+The browser tests' mock site listens on port 4310. If that port is taken, set
+`ACCOUNTS_MOCK_PORT` to a free one.
 
 Real-provider consent, physical passkey devices, push-vendor delivery and actual
 Safari are not replaced by the fake-provider/headless tests. Validate their

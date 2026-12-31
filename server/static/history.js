@@ -39,6 +39,7 @@ export function activityText(item) {
     case "sign_in_method_removed": return `You removed a sign-in method (${p.method}).`;
     case "account_saved": return `You saved your guest account (${p.method}).`;
     case "skyjo_claimed": return "You claimed your old Skyjo account.";
+    case "manual_seat_claimed": return `${who} added your ${game} score sheet to their history.`;
     case "signed_out_everywhere": return "You signed out on every device.";
     default: return "Account activity.";
   }
@@ -72,7 +73,9 @@ function describe(item) {
   const others = item.players.filter(p => p.seat !== item.seat);
   const opponents = others.map(p => p.kind === "bot"
     ? `${p.name}${p.bot_difficulty ? ` (${p.bot_difficulty})` : ""}` : p.name).join(", ");
-  const bits = [when(item.ended_at), minutes(item.duration_secs), item.rated ? "Rated" : "Casual"];
+  const manual = item.source === "manual";
+  // A hand-kept sheet's times are whatever the recorder's device said.
+  const bits = manual ? [when(item.ended_at)] : [when(item.ended_at), minutes(item.duration_secs), item.rated ? "Rated" : "Casual"];
   if (item.place && item.players.length > 2) bits.push(`${ordinal(item.place)} of ${item.players.length}`);
   if (item.score !== null) bits.push(`Score ${item.score}${item.score_order === "asc" ? " (lower is better)" : ""}`);
   const extra = Object.entries(item.scores ?? {}).filter(([key]) => !(item.score !== null && item.scores[key] === item.score && Object.keys(item.scores).length === 1));
@@ -83,19 +86,25 @@ function describe(item) {
 }
 
 function replayLink(item) {
+  if (item.source === "manual") return el("span", { className: "small muted replay", textContent: "Scored by hand · no replay" });
   if (!item.replay_url) return el("span", { className: "small muted replay", textContent: "Replay unavailable" });
   return el("a", { className: "text-link replay", href: item.replay_url, target: "_blank", rel: "noopener",
     textContent: item.replay?.available === null ? "Open replay (if available)" : "Watch replay" });
 }
 
-export function renderHistoryItem(item) {
+/** `me` is the signed-in account's id, to tell the recorder from the players who claimed a seat. */
+export function renderHistoryItem(item, me) {
   const { opponents, bits, ending } = describe(item);
+  const manual = item.source === "manual";
+  const recorder = manual && item.recorded_by ? (item.recorded_by.id === me ? "Recorded by you" : `Recorded by ${item.recorded_by.name ?? "another player"}`) : null;
   const result = el("span", { className: `result-${item.result}`, textContent: RESULTS[item.result] ?? item.result });
   return el("li", { id: `game-${item.id}` },
     el("div", {},
-      el("h3", {}, `${item.game_name} · `, result, item.variant && item.variant !== item.game ? el("span", { className: "badge", textContent: item.variant.toUpperCase() }) : null, ending ? el("span", { className: "badge", textContent: ending.toUpperCase() }) : null),
+      el("h3", {}, `${item.game_name} · `, result, item.variant && item.variant !== item.game ? el("span", { className: "badge", textContent: item.variant.toUpperCase() }) : null, ending ? el("span", { className: "badge", textContent: ending.toUpperCase() }) : null,
+        manual ? el("span", { className: "badge", title: "Scored by hand. Not verified or rated.", textContent: "MANUAL" }) : null),
       el("p", { className: "meta", textContent: opponents ? `vs ${opponents}` : "Solo" }),
-      el("p", { className: "meta", textContent: bits.join(" · ") })),
+      el("p", { className: "meta", textContent: bits.join(" · ") }),
+      recorder ? el("p", { className: "meta", textContent: recorder }) : null),
     el("div", { className: "replay-actions" }, replayLink(item)));
 }
 
@@ -121,6 +130,17 @@ function localInput(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.valueOf())) return "";
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+/** A player who claimed a seat on someone's score sheet can take it back out. */
+function leaveButton(item, li, bearer) {
+  const button = el("button", { type: "button", textContent: "Remove from my history" });
+  button.addEventListener("click", async () => {
+    if (!confirm(`Remove this ${item.game_name} game from your history? ${item.recorded_by?.name ?? "The recorder"} keeps it.`)) return;
+    button.disabled = true;
+    try { await bearer(`/v1/me/history/${encodeURIComponent(item.id)}`, undefined, "DELETE"); li.remove(); } catch { button.disabled = false; button.textContent = "Could not remove. Try again"; }
+  });
+  return button;
 }
 
 export async function mountHistory(bearer, account, shares) {
@@ -173,7 +193,11 @@ export async function mountHistory(bearer, account, shares) {
     const page = await bearer(`/v1/me/history?${query}`);
     if (mine !== generation) return;
     if (reset) list.replaceChildren();
-    list.append(...page.items.map(item => shares.add(item, renderHistoryItem(item))));
+    list.append(...page.items.map(item => {
+      const li = shares.add(item, renderHistoryItem(item, account.id));
+      if (item.source === "manual" && item.recorded_by?.id !== account.id) li.querySelector(".replay-actions").append(leaveButton(item, li, bearer));
+      return li;
+    }));
     cursor = page.next_cursor;
     more.hidden = !cursor;
     empty.hidden = list.childElementCount > 0;

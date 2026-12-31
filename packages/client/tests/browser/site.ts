@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 export const site = "https://games.danteb.test";
 export const accounts = `${site}/accounts`;
-export const backend = "http://localhost:4310";
+export const backend = `http://localhost:${process.env.ACCOUNTS_MOCK_PORT ?? "4310"}`;
 export const metrics = async () => (await fetch(`${backend}/metrics`)).json();
 
 /** Keep a real HTTPS origin in the browser while serving all I/O from the local mock. */

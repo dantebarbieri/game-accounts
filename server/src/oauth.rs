@@ -108,10 +108,12 @@ pub fn validate_return_to(state: &AuthState, return_to: &str) -> ApiResult<()> {
                 && url.as_str().strip_prefix(&state.public_origin) == Some(return_to)
         });
     let known = resolved.is_some_and(|url| {
-        matches!(url.path(), "/" | "/accounts/settings" | "/accounts/history")
-            || url.path()[1..]
-                .split_once('/')
-                .is_some_and(|(game, _)| state.games.contains(game))
+        matches!(
+            url.path(),
+            "/" | "/accounts/settings" | "/accounts/history" | "/accounts/manual/claim"
+        ) || url.path()[1..]
+            .split_once('/')
+            .is_some_and(|(game, _)| state.games.contains(game))
     });
     if known {
         Ok(())
@@ -789,6 +791,7 @@ mod tests {
             "/game/%2F%2Fevil.example",
             "/accounts/settings",
             "/accounts/history?game=game",
+            "/accounts/manual/claim",
         ] {
             assert!(validate_return_to(&state, path).is_ok(), "{path}");
         }

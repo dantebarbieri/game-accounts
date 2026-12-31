@@ -167,8 +167,13 @@ tx.commit().await?;
     with the same sort and order).
   - Sorting by score lists only scored games.
 - `GET /v1/me/history/{id}` returns the full detail (players, metadata,
-  `rules_version`, `engine_build`, `replay`, `replay_url`, `source`). It
-  returns 404 unless the caller has an entry for it.
+  `rules_version`, `engine_build`, `replay`, `replay_url`, `source`,
+  `recorded_by`, `manual`). It returns 404 unless the caller has an entry for it.
+- List and detail items have `source`: `report` or `match` for verified games,
+  `manual` for games scored by hand, which are unrated, have no replay
+  (`replay_url` null) and name their recorder in `recorded_by`. See
+  [`manual-games.md`](manual-games.md). `DELETE /v1/me/history/{id}` takes a
+  claimed manual game out of the caller's history.
 - `GET /v1/me/history/filters` returns the values present in the caller's own
   history (games, opponents, difficulties, strategies, facets, score keys).
 - `GET /v1/me/export` now includes `history` and `activity`.

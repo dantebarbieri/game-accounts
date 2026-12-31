@@ -1,6 +1,6 @@
 # @danteb/accounts-client
 
-Browser-only, memory-only accounts client, v0.4.1. Importing is SSR-safe;
+Browser-only, memory-only accounts client, v0.5.1. Importing is SSR-safe;
 call `start()` only after mounting. The page must be on the same address as
 Accounts (`docs/single-origin.md`). Local/offline play never requires this client.
 
@@ -131,6 +131,14 @@ stops the player's link, `copyLink` and `openShareSheet` must be called straight
 and `hideFromSearch()` marks a shared page. `sharedReplays({ game, token })` lists all of the
 player's links in a game. `@danteb/accounts-client/share-dialog` is the whole dialog in one
 call, `openShareDialog`. The contract is in `docs/replay-links.md`.
+
+## Hand-scored games
+
+`saveManualGame`, `getManualGame`, `listManualGames`, `deleteManualGame`,
+`createClaimLinks`, `revokeClaimLinks`, `releaseManualSeat`, `checkManualClaim`,
+`claimManualSeat` and `leaveManualGame` save score sheets from a game's
+`/scorecard` page and share them with the other players. They need a saved
+account. The contract is in `docs/manual-games.md`.
 
 ## Backend contract
 
