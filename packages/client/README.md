@@ -1,6 +1,6 @@
 # @danteb/accounts-client
 
-Browser-only, memory-only accounts client, v0.3.1. Importing is SSR-safe;
+Browser-only, memory-only accounts client, v0.4.0. Importing is SSR-safe;
 call `start()` only after mounting. The page must be on the same address as
 Accounts (`docs/single-origin.md`). Local/offline play never requires this client.
 
@@ -128,7 +128,9 @@ No framework-specific wrapper is required.
 `@danteb/accounts-client/replay-share` holds the browser side of public replay links
 and imports nothing else: `replayLink({ game, localRef, token, method })` reads, makes or
 stops the player's link, `copyLink` and `openShareSheet` must be called straight from a tap,
-and `hideFromSearch()` marks a shared page. The contract is in `docs/replay-links.md`.
+and `hideFromSearch()` marks a shared page. `sharedReplays({ game, token })` lists all of the
+player's links in a game. `@danteb/accounts-client/share-dialog` is the whole dialog in one
+call, `openShareDialog`. The contract is in `docs/replay-links.md`.
 
 ## Backend contract
 

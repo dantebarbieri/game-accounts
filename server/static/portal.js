@@ -71,7 +71,7 @@ function renderInvites(invites, games, name, dismiss) {
 export const withName = (url, name) => name ? `${url}#name=${encodeURIComponent(name)}` : url;
 
 /** `account` is null for someone who is signed out: they can play and send links. */
-export async function mountPortal(bearer, account, games, pushKey) {
+export async function mountPortal(bearer, account, games, pushKey, shares) {
   if (!account) {
     await mountTogether(bearer, null, games).friendLink();
     return;
@@ -95,7 +95,7 @@ export async function mountPortal(bearer, account, games, pushKey) {
   const recent = async () => {
     if (guest) return;
     const page = await bearer("/v1/me/history?limit=3");
-    document.getElementById("recent-games").replaceChildren(...page.items.map(renderHistoryItem));
+    document.getElementById("recent-games").replaceChildren(...page.items.map(item => shares.add(item, renderHistoryItem(item))));
     document.getElementById("recent").hidden = !page.items.length;
   };
   const together = mountTogether(bearer, account, games);

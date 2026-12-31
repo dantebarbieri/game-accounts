@@ -6,6 +6,7 @@ use crate::{auth::TokenVerifier, protocol::*, store::RecordError, AccountsClient
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use std::collections::BTreeMap;
 
 /// Hex digits in a token: 160 random bits. Hex survives being read aloud,
 /// typed or found in the middle of a message.
@@ -38,12 +39,58 @@ pub struct ShareState {
 impl From<Option<ReplayShare>> for ShareState {
     fn from(share: Option<ReplayShare>) -> Self {
         Self {
-            url: share.map(|s| format!("/shared/{}", s.token)),
+            url: share.map(|s| s.path()),
         }
     }
 }
 
+/// Body of `GET /api/shares`: all of the caller's active links.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareList {
+    /// The same `url` as in [`ShareState`], by `local_ref`.
+    pub shares: BTreeMap<MatchRef, String>,
+}
+
+impl From<Vec<ReplayShare>> for ShareList {
+    fn from(shares: Vec<ReplayShare>) -> Self {
+        Self {
+            shares: shares.iter().map(|s| (s.local_ref, s.path())).collect(),
+        }
+    }
+}
+
+impl ReplayShare {
+    /// The link's path on the game's own server.
+    fn path(&self) -> String {
+        format!("/shared/{}", self.token)
+    }
+}
+
 impl Store {
+    /// All of the account's active links in this game's store.
+    pub async fn replay_shares(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<ReplayShare>, RecordError> {
+        let rows =
+            sqlx::query(&self.sql("SELECT token,local_ref FROM replay_shares WHERE account_id=?"))
+                .bind(account_id.to_string())
+                .fetch_all(self.pool())
+                .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(ReplayShare {
+                    token: r.try_get("token")?,
+                    local_ref: r
+                        .try_get::<String, _>("local_ref")?
+                        .parse()
+                        .map_err(|_| RecordError::Invalid("stored replay share"))?,
+                    account_id,
+                })
+            })
+            .collect()
+    }
+
     /// The account's active link to this game.
     pub async fn replay_share(
         &self,

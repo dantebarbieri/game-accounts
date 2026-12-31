@@ -102,7 +102,7 @@ pub use client::{
 pub use health::{clock_credit, ClockCredit, Health, HealthMachine, Unavailability};
 pub use protocol::*;
 pub use share::{
-    shared_names, ReplayShare, ShareState, SharedSeat, SHARED_HEADERS, SHARE_TOKEN_LEN,
+    shared_names, ReplayShare, ShareList, ShareState, SharedSeat, SHARED_HEADERS, SHARE_TOKEN_LEN,
 };
 pub use store::{
     DeliveryItem, GameClock, GameRoom, LedgerEntry, LoggedAction, RecordError, ReplayBundle,

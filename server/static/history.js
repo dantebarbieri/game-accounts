@@ -96,7 +96,7 @@ export function renderHistoryItem(item) {
       el("h3", {}, `${item.game_name} · `, result, item.variant && item.variant !== item.game ? el("span", { className: "badge", textContent: item.variant.toUpperCase() }) : null, ending ? el("span", { className: "badge", textContent: ending.toUpperCase() }) : null),
       el("p", { className: "meta", textContent: opponents ? `vs ${opponents}` : "Solo" }),
       el("p", { className: "meta", textContent: bits.join(" · ") })),
-    replayLink(item));
+    el("div", { className: "replay-actions" }, replayLink(item)));
 }
 
 const STATIC = ["game", "result", "end", "vs", "opponent", "difficulty", "rated", "from", "to", "score_min", "score_max"];
@@ -123,7 +123,7 @@ function localInput(iso) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export async function mountHistory(bearer, account) {
+export async function mountHistory(bearer, account, shares) {
   const form = document.getElementById("history-filters"), list = document.getElementById("history");
   const more = document.getElementById("history-more"), empty = document.getElementById("history-empty");
   if (account.kind !== "full") {
@@ -173,7 +173,7 @@ export async function mountHistory(bearer, account) {
     const page = await bearer(`/v1/me/history?${query}`);
     if (mine !== generation) return;
     if (reset) list.replaceChildren();
-    list.append(...page.items.map(renderHistoryItem));
+    list.append(...page.items.map(item => shares.add(item, renderHistoryItem(item))));
     cursor = page.next_cursor;
     more.hidden = !cursor;
     empty.hidden = list.childElementCount > 0;

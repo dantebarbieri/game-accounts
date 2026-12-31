@@ -3,6 +3,7 @@ import { AccountsError, accountErrorMessage, fetchJson } from "./errors.js";
 import { mountActivity, mountHistory } from "./history.js";
 import { enableAlerts } from "./alerts.js";
 import { mountPortal, renderGames } from "./portal.js";
+import { createShares } from "./shares.js";
 // The service serves everything but the portal under this path.
 const BASE = "/accounts";
 let token;
@@ -46,6 +47,18 @@ async function bearer(path, body, method = "GET") {
   const current = await session();
   return fetchJson(BASE + path, { method, credentials: "omit", redirect: "error", headers: { ...(current ? { Authorization: `Bearer ${current.access_token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
+const gameTokens = new Map();
+/** A token for one game's own server, which takes no other. Only for whoever this page is about. */
+async function gameToken(game, force = false) {
+  const held = gameTokens.get(game);
+  if (!force && held && held.expires_at * 1000 > Date.now() + 30_000) return held.access_token;
+  const result = await cookie("/v1/session/ensure", { game, scope: "game" });
+  if (!result.account) throw new AccountsError("signed_out");
+  if (result.account.id !== currentAccount?.id) throw new AccountsError("session_changed");
+  gameTokens.set(game, result);
+  return result.access_token;
+}
+const shares = createShares(gameToken);
 function action(selector, callback) {
   document.querySelectorAll(selector).forEach(button => button.addEventListener("click", async event => {
     event.preventDefault(); button.disabled = true; tell("");
@@ -349,7 +362,7 @@ const ready = (async () => {
   const returnLink = document.getElementById("return-game");
   returnLink.hidden = !isGame(returnTo().split("/")[1]); returnLink.href = returnTo();
   await loadAccount();
-  if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? [], configuration.vapid_public_key);
+  if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? [], configuration.vapid_public_key, shares);
   if (activePage === "recover") await loadRecovery();
   if (activePage === "public-profile") await loadPublicProfile();
   if (!currentAccount) return;
@@ -357,6 +370,6 @@ const ready = (async () => {
     await loadMethods();
     await mountActivity(bearer);
   }
-  if (activePage === "history") await mountHistory(bearer, currentAccount);
+  if (activePage === "history") await mountHistory(bearer, currentAccount, shares);
 })();
 void ready.catch(report);

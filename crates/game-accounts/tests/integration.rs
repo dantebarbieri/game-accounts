@@ -1502,7 +1502,21 @@ async fn share_lifecycle(store: &Store, client: &AccountsClient, fake: &FakeAcco
     let bens = store.share_replay(game, ben, 3).await.unwrap();
     assert_ne!(bens.token, first.token);
 
+    // Each account's list has its own links only, from every game it shared.
+    let other_game = Uuid::new_v4();
+    let other = store.share_replay(other_game, ann, 3).await.unwrap();
+    let list = |id| async move { ShareList::from(store.replay_shares(id).await.unwrap()).shares };
+    let path = |share: &ReplayShare| format!("/shared/{}", share.token);
+    assert_eq!(
+        list(ann).await,
+        [(game, path(&first)), (other_game, path(&other))].into()
+    );
+    assert_eq!(list(ben).await, [(game, path(&bens))].into());
+    assert!(list(Uuid::new_v4()).await.is_empty());
+    store.stop_sharing_replay(other_game, ann).await.unwrap();
+
     store.stop_sharing_replay(game, ann).await.unwrap();
+    assert!(list(ann).await.is_empty());
     store.stop_sharing_replay(game, ann).await.unwrap();
     assert_eq!(client.shared_replay(&first.token).await.unwrap(), None);
     assert_eq!(

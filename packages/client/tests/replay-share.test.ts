@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyLink, hideFromSearch, openShareSheet, replayLink } from "../src/replay-share.js";
+import { copyLink, hideFromSearch, openShareSheet, replayLink, sharedReplays } from "../src/replay-share.js";
 
 const respond = (response: () => Response | Promise<Response>) => {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => response());
@@ -22,6 +22,20 @@ describe("replay links", () => {
     expect(await replayLink({ game: "skyjo", localRef: "x", token: "t" })).toBeNull();
     respond(() => new Response("Replay not found", { status: 404 }));
     expect(await replayLink({ game: "skyjo", localRef: "x", token: "t" })).toBeUndefined();
+  });
+  it("lists a player's links once per game, and tells none from no such feature", async () => {
+    const fetch = respond(() => Response.json({ shares: { a: "/shared/abc" } }));
+    expect(await sharedReplays({ game: "skyjo", token: "secret" })).toEqual(new Map([["a", `${window.location.origin}/skyjo/shared/abc`]]));
+    expect(fetch.mock.calls[0][0]).toBe("/skyjo/api/shares");
+    expect(fetch.mock.calls[0][1]).toMatchObject({ headers: { Authorization: "Bearer secret" } });
+    respond(() => Response.json({ shares: {} }));
+    expect(await sharedReplays({ game: "skyjo", token: "t" })).toEqual(new Map());
+    respond(() => new Response("", { status: 404 }));
+    expect(await sharedReplays({ game: "skyjo", token: "t" })).toBeUndefined();
+    respond(() => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }));
+    expect(await sharedReplays({ game: "skyjo", token: "t" })).toBeUndefined();
+    respond(() => new Response("", { status: 503 }));
+    await expect(sharedReplays({ game: "skyjo", token: "t" })).rejects.toMatchObject({ status: 503 });
   });
   it("explains failures in plain words", async () => {
     respond(() => new Response("<h1>Bad gateway</h1>", { status: 502 }));
