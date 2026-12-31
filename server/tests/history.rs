@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -33,24 +33,21 @@ async fn setup(db: PgPool) -> AppState {
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$1,$2,$3)",
         )
         .bind(id)
-        .bind(format!("https://{id}.example.test"))
+        .bind(format!("https://games.example.test/{id}"))
         .bind(Sha256::digest(credential.as_bytes()).to_vec())
         .execute(&db)
         .await
         .unwrap();
     }
-    let origin = "https://accounts.example.test".to_string();
+    let origin = "https://games.example.test".to_string();
     let games = vec![GameConfig {
         id: "stratego".into(),
         display_name: "Stratego".into(),
-        origin: "https://stratego.example.test".into(),
+        url: "https://games.example.test/stratego".into(),
         credential_file: "unused".into(),
     }];
-    let map = games
-        .iter()
-        .map(|g| (g.origin.clone(), g.id.clone()))
-        .collect::<HashMap<_, _>>();
-    let auth = AuthState::from_env(db.clone(), origin.clone(), map).unwrap();
+    let ids = games.iter().map(|g| g.id.clone()).collect();
+    let auth = AuthState::from_env(db.clone(), origin.clone(), ids).unwrap();
     auth.initialize_keys().await.unwrap();
     AppState {
         db,
@@ -62,7 +59,7 @@ async fn setup(db: PgPool) -> AppState {
             database_url: "unused".into(),
             games,
             vapid_key: None,
-            vapid_subject: "https://accounts.example.test".into(),
+            vapid_subject: "https://games.example.test".into(),
             vapid_public_key: None,
         }),
         queue: Arc::new(Mutex::new(Matchmaker::default())),
@@ -392,7 +389,7 @@ async fn history_is_private_to_its_owner(db: PgPool) {
     assert_eq!(detail.0, StatusCode::OK);
     assert_eq!(
         detail.1["replay_url"],
-        format!("https://stratego.example.test/replay/{local}")
+        format!("https://games.example.test/stratego/replay/{local}")
     );
     assert_eq!(
         call(

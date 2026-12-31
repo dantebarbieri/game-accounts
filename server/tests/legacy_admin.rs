@@ -124,3 +124,59 @@ async fn admin_games_accepting_new_persists_both_states_and_rejects_bad_targets(
         assert!(!output.status.success());
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admin_prints_a_recovery_link_only_for_a_saved_active_account(db: PgPool) {
+    let url = db.connect_options().to_url_lossy().to_string();
+    let link = async |id: Uuid| {
+        Command::new(env!("CARGO_BIN_EXE_accounts-admin"))
+            .env("DATABASE_URL", &url)
+            .env("ACCOUNTS_PUBLIC_URL", "https://games.example.test")
+            .args(["recovery-link", &id.to_string()])
+            .output()
+            .await
+            .unwrap()
+    };
+    let mut ids = Vec::new();
+    for (kind, status) in [
+        ("full", "active"),
+        ("guest", "active"),
+        ("full", "suspended"),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO accounts(id,kind,name,status) VALUES($1,$2,$1::text,$3)")
+            .bind(id)
+            .bind(kind)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let output = link(ids[0]).await;
+    assert!(output.status.success());
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let token = printed
+        .trim_end()
+        .strip_prefix("https://games.example.test/accounts/recover#")
+        .unwrap();
+    assert_eq!(token.len(), 43);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(token));
+    let stored: (Vec<u8>, bool) = sqlx::query_as(
+        "SELECT token_hash,expires_at BETWEEN now()+interval '167 hours' AND now()+interval '7 days' FROM recovery_links",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(stored, (accounts_server::auth::hash(token), true));
+    let audit: String = sqlx::query_scalar("SELECT to_jsonb(audit_log)::text FROM audit_log")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(audit.contains("recovery_link_created") && !audit.contains(token));
+    for id in [ids[1], ids[2], Uuid::new_v4()] {
+        let output = link(id).await;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

@@ -16,7 +16,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -40,24 +40,21 @@ async fn setup(db: PgPool) -> AppState {
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$1,$2,$3)",
         )
         .bind(id)
-        .bind(format!("https://{id}.example.test"))
+        .bind(format!("https://games.example.test/{id}"))
         .bind(Sha256::digest(credential.as_bytes()).to_vec())
         .execute(&db)
         .await
         .unwrap();
     }
-    let origin = "https://accounts.example.test".to_string();
+    let origin = "https://games.example.test".to_string();
     let games = vec![GameConfig {
         id: "stratego".into(),
         display_name: "Stratego".into(),
-        origin: "https://stratego.example.test".into(),
+        url: "https://games.example.test/stratego".into(),
         credential_file: "unused".into(),
     }];
-    let map = games
-        .iter()
-        .map(|g| (g.origin.clone(), g.id.clone()))
-        .collect::<HashMap<_, _>>();
-    let auth = AuthState::from_env(db.clone(), origin.clone(), map).unwrap();
+    let ids = games.iter().map(|g| g.id.clone()).collect();
+    let auth = AuthState::from_env(db.clone(), origin.clone(), ids).unwrap();
     AppState {
         db,
         auth,
@@ -68,7 +65,7 @@ async fn setup(db: PgPool) -> AppState {
             database_url: "unused".into(),
             games,
             vapid_key: None,
-            vapid_subject: "https://accounts.example.test".into(),
+            vapid_subject: "https://games.example.test".into(),
             vapid_public_key: None,
         }),
         queue: Arc::new(Mutex::new(Matchmaker::default())),
@@ -380,6 +377,10 @@ async fn public_config_only_lists_configured_oauth_providers_and_public_game_lab
     assert_eq!(config["providers"], json!(["github"]));
     assert_eq!(config["game_options"][0]["id"], "stratego");
     assert_eq!(config["game_options"][0]["name"], "Stratego");
+    assert_eq!(
+        config["game_options"][0]["url"],
+        "https://games.example.test/stratego"
+    );
     assert!(!config.to_string().contains("private-"));
 }
 
@@ -399,7 +400,7 @@ async fn bot_account(state: &AppState, game: &str) -> Uuid {
 #[sqlx::test(migrations = "./migrations")]
 async fn bot_seats_are_casual_in_every_pool_including_old_pandemic_opens(db: PgPool) {
     let state = setup(db).await;
-    sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES('skyjo','Skyjo','https://skyjo.example.test',$1)")
+    sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES('skyjo','Skyjo','https://games.example.test/skyjo',$1)")
         .bind(Sha256::digest(b"skyjo-test-credential-256-bit-value").to_vec())
         .execute(&state.db).await.unwrap();
     let router = http::internal_routes().with_state(state.clone());
@@ -1369,7 +1370,7 @@ async fn parties_invite_only_friends_and_can_be_dismissed(db: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{link}");
     let url = link["url"].as_str().unwrap();
-    assert!(url.starts_with("https://sorry.example.test/party/"));
+    assert!(url.starts_with("https://games.example.test/sorry/party/"));
 
     // One stranger in the list sends nothing to anyone.
     let (status, _) = call(
@@ -1650,7 +1651,7 @@ async fn everything_the_rage_server_sends_is_accepted(db: PgPool) {
     config.games.push(GameConfig {
         id: "rage".into(),
         display_name: "Rage".into(),
-        origin: "https://rage.example.test".into(),
+        url: "https://games.example.test/rage".into(),
         credential_file: "unused".into(),
     });
     state.config = Arc::new(config);
@@ -1790,7 +1791,7 @@ async fn rage_groups_shrink_while_waiting_and_meet_at_a_party_link(db: PgPool) {
     let id = link["url"]
         .as_str()
         .unwrap()
-        .strip_prefix("https://rage.example.test/party/")
+        .strip_prefix("https://games.example.test/rage/party/")
         .unwrap();
     assert!(Uuid::parse_str(id).is_ok());
     let (status, value) = call(
@@ -1865,5 +1866,199 @@ async fn a_game_that_is_not_set_up_is_politely_refused(db: PgPool) {
         let (status, value) = call(public.clone(), "POST", path, body, &token).await;
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {value}");
         assert_eq!(value["error"], "game_draining");
+    }
+}
+
+async fn send(
+    app: &Router,
+    request: axum::http::request::Builder,
+    body: &str,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn everything_but_the_portal_is_served_under_accounts(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let app = http::public_app(state);
+    for (path, kind) in [
+        ("/", "text/html"),
+        ("/sw.js", "text/javascript"),
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/accounts/login", "text/html"),
+        ("/accounts/settings", "text/html"),
+        ("/accounts/history", "text/html"),
+        ("/accounts/recover", "text/html"),
+        ("/accounts/claim/skyjo", "text/html"),
+        ("/accounts/admin", "text/html"),
+        (
+            "/accounts/profiles/00000000-0000-4000-8000-000000000003",
+            "text/html",
+        ),
+        ("/accounts/v1/config", "application/json"),
+        ("/accounts/v1/ready", "application/json"),
+        ("/accounts/.well-known/jwks.json", "application/json"),
+    ] {
+        // Another site asking gets no permission to read the answer.
+        let request = Request::builder()
+            .uri(path)
+            .header("Origin", "https://evil.example");
+        let (status, headers, _) = send(&app, request, "").await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(
+            headers["content-type"].to_str().unwrap().starts_with(kind),
+            "{path}"
+        );
+        assert!(headers.contains_key("cache-control"), "{path}");
+        assert!(
+            !headers.contains_key("access-control-allow-origin"),
+            "{path}"
+        );
+        if kind == "text/html" {
+            assert_eq!(headers["content-security-policy"], "frame-ancestors 'none'");
+        }
+    }
+    for path in ["/accounts", "/accounts/"] {
+        let (status, headers, _) = send(&app, Request::builder().uri(path), "").await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers["location"], "/accounts/settings");
+    }
+    for path in [
+        "/v1/config",
+        "/login",
+        "/settings",
+        "/frame",
+        "/popup",
+        "/accounts/frame",
+        "/accounts/popup",
+        "/static/accounts.js",
+        "/skyjo/",
+        "/internal/v1/health",
+        "/accounts/internal/v1/health",
+    ] {
+        let (status, ..) = send(&app, Request::builder().uri(path), "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signed_out_visitors_get_party_links_and_public_profiles_only(db: PgPool) {
+    let state = setup(db).await;
+    state.auth.initialize_keys().await.unwrap();
+    let app = http::public_app(state.clone());
+    let player = account(&state).await;
+    let post = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/accounts{path}"))
+            .header("Content-Type", "application/json")
+    };
+    let (status, _, body) = send(&app, post("/v1/parties"), r#"{"game":"stratego"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let url = serde_json::from_str::<Value>(&body).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        url.starts_with("https://games.example.test/stratego/party/"),
+        "{url}"
+    );
+    let invite = json!({"game":"stratego","to":[player]}).to_string();
+    let (status, ..) = send(&app, post("/v1/parties"), &invite).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A broken token is an error, never a silent fall back to signed out.
+    let request = post("/v1/parties").header("Authorization", "Bearer broken");
+    let (status, ..) = send(&app, request, r#"{"game":"stratego"}"#).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) = send(
+        &app,
+        post("/v1/matchmaking/casual"),
+        r#"{"game":"stratego"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let get = |path: String| Request::builder().uri(format!("/accounts{path}"));
+    let (status, _, body) = send(&app, get(format!("/v1/profiles/{player}")), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["recent_games"],
+        json!([])
+    );
+    for path in [
+        "/v1/me",
+        "/v1/me/games",
+        "/v1/me/history",
+        "/v1/friends",
+        "/v1/me/invites",
+    ] {
+        let (status, ..) = send(&app, get(path.into()), "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(accounts, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn admin_changes_need_the_owner_and_a_recent_passkey(db: PgPool) {
+    use accounts_server::auth::{self, Account, REFRESH_COOKIE};
+    let state = setup(db).await;
+    let app = http::public_app(state.clone());
+    let owner = account(&state).await;
+    let mut tx = state.db.begin().await.unwrap();
+    let details: Account =
+        sqlx::query_as("SELECT id,name::text,kind,flag FROM accounts WHERE id=$1")
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let (sid, token, _) = auth::create_session(&mut tx, &details, "test", Some("passkey"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stale = async |origin: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/accounts/admin/stale")
+            .header("Origin", origin)
+            .header("Content-Type", "application/json")
+            .header("Cookie", format!("{REFRESH_COOKIE}={token}"));
+        send(&app, request, "{}").await.0
+    };
+    let own = "https://games.example.test";
+    assert_eq!(stale(own).await, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE accounts SET is_owner=true WHERE id=$1")
+        .bind(owner)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(stale(own).await, StatusCode::OK);
+    assert_eq!(stale("https://evil.example").await, StatusCode::FORBIDDEN);
+    for change in [
+        "reauth_at=now()-interval '6 minutes'",
+        "reauth_at=now(),reauth_method='github'",
+        "reauth_at=NULL,reauth_method=NULL",
+    ] {
+        sqlx::query(&format!("UPDATE sessions SET {change} WHERE id=$1"))
+            .bind(sid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(stale(own).await, StatusCode::FORBIDDEN, "{change}");
     }
 }

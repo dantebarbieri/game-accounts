@@ -33,7 +33,7 @@ url = { version = "2", features = ["serde"] }
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation", "resident-key-support", "conditional-ui"] }
 web-push = { version = "0.11", default-features = false }
 thiserror = "2"
-tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "fs", "set-header"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "fs", "set-header"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

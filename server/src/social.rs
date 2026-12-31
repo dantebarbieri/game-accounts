@@ -5,7 +5,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, header},
 };
 use chrono::{Duration, Utc};
 use serde::Deserialize;
@@ -17,6 +17,14 @@ pub async fn actor(state: &AppState, headers: &HeaderMap) -> ApiResult<Uuid> {
     let claims = crate::auth::verify_bearer(&state.auth, headers).await?;
     let id = claims.sub;
     Ok(id)
+}
+
+/// For what signed-out visitors may also use. A bad token is still an error.
+async fn optional_actor(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<Uuid>> {
+    if !headers.contains_key(header::AUTHORIZATION) {
+        return Ok(None);
+    }
+    actor(state, headers).await.map(Some)
 }
 
 pub async fn human(state: &AppState, id: Uuid) -> ApiResult<()> {
@@ -120,8 +128,8 @@ pub async fn profile(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let me = actor(&state, &headers).await?;
-    Ok(Json(profile_value(&state, id, me == id).await?))
+    let me = optional_actor(&state, &headers).await?;
+    Ok(Json(profile_value(&state, id, me == Some(id)).await?))
 }
 pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = actor(&state, &headers).await?;
@@ -555,14 +563,17 @@ pub struct Party {
     #[serde(default)]
     pub to: Vec<Uuid>,
 }
-/// Create a party link (docs/party-links.md) and invite friends to it.
+/// Create a party link (docs/party-links.md) and invite friends to it. The link is
+/// only a random id, so signed-out visitors can have one, but not invite anyone.
 pub async fn party(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<Party>,
 ) -> ApiResult<Json<Value>> {
-    let id = actor(&state, &headers).await?;
-    human(&state, id).await?;
+    let id = optional_actor(&state, &headers).await?;
+    if let Some(id) = id {
+        human(&state, id).await?;
+    }
     let to: std::collections::BTreeSet<Uuid> = body.to.into_iter().collect();
     if to.len() > 7 {
         return Err(ApiError::bad("too_many_invites"));
@@ -576,15 +587,17 @@ pub async fn party(
             .ok_or_else(|| ApiError::conflict("game_draining"))?;
     let party = Uuid::new_v4();
     let url = invite_url(&body.game, &origin, &party.to_string());
-    if !to.is_empty() {
-        let count:i32=sqlx::query_scalar("INSERT INTO rate_limits(bucket,subject,window_at,count) VALUES('party_invite',$1,date_trunc('day',now()),$2) ON CONFLICT(bucket,subject,window_at) DO UPDATE SET count=rate_limits.count+excluded.count RETURNING count")
-            .bind(id.as_bytes().to_vec()).bind(to.len() as i32).fetch_one(&mut *tx).await?;
-        if count > 100 {
-            return Err(ApiError(
-                axum::http::StatusCode::TOO_MANY_REQUESTS,
-                "invite_limit".into(),
-            ));
-        }
+    if to.is_empty() {
+        return Ok(Json(json!({"id":party,"url":url})));
+    }
+    let id = id.ok_or_else(ApiError::unauthorized)?;
+    let count:i32=sqlx::query_scalar("INSERT INTO rate_limits(bucket,subject,window_at,count) VALUES('party_invite',$1,date_trunc('day',now()),$2) ON CONFLICT(bucket,subject,window_at) DO UPDATE SET count=rate_limits.count+excluded.count RETURNING count")
+        .bind(id.as_bytes().to_vec()).bind(to.len() as i32).fetch_one(&mut *tx).await?;
+    if count > 100 {
+        return Err(ApiError(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "invite_limit".into(),
+        ));
     }
     let mut sent = Vec::new();
     // Sorted ids keep the lock order stable between concurrent parties.
@@ -628,12 +641,10 @@ pub async fn party(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    if !sent.is_empty() {
-        // Push services can be slow; the host should not wait for them.
-        tokio::spawn(async move {
-            crate::push_delivery::for_invites(&state, &body.game, &name, &sent).await;
-        });
-    }
+    // Push services can be slow; the host should not wait for them.
+    tokio::spawn(async move {
+        crate::push_delivery::for_invites(&state, &body.game, &name, &sent).await;
+    });
     Ok(Json(json!({"id":party,"url":url})))
 }
 pub async fn my_invites(

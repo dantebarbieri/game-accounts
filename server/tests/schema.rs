@@ -77,3 +77,31 @@ async fn only_humans_are_unique_per_match_not_bot_strategies(db: PgPool) {
         .get("n");
     assert_eq!(count, 3);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_single_origin_migration_survives_a_rollback(db: PgPool) {
+    let id = account(&db, "full").await;
+    // The previous release does not know about the new column.
+    sqlx::query("INSERT INTO passkeys(cred_id,account_id,passkey,label) VALUES('a',$1,'{}','Old')")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    // The rollback step in docs/single-origin.md, then deploying again.
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=6")
+        .execute(&db)
+        .await
+        .unwrap();
+    accounts_server::migrate(&db).await.unwrap();
+    let host: String = sqlx::query_scalar("SELECT rp_id FROM passkeys")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(host, "accounts.danteb.com");
+    // From this release on, a newer migration no longer stops an older server.
+    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(9999,'later',true,'\\x00',0)")
+        .execute(&db)
+        .await
+        .unwrap();
+    accounts_server::migrate(&db).await.unwrap();
+}

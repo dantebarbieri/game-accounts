@@ -14,6 +14,10 @@ enum Command {
     GrantOwner {
         account: Uuid,
     },
+    /// Print a single-use link that lets a saved account add a new passkey.
+    RecoveryLink {
+        account: Uuid,
+    },
     Recompute {
         pool: String,
     },
@@ -96,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(2)
         .connect(&std::env::var("DATABASE_URL")?)
         .await?;
-    sqlx::migrate!("./migrations").run(&db).await?;
+    accounts_server::migrate(&db).await?;
     match cli.command {
         Command::VoidBotMatches => {
             let voided = rating_store::void_bot_matches(&db)
@@ -186,6 +190,11 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
             tx.commit().await?;
         }
+        Command::RecoveryLink { account } => {
+            let origin = accounts_server::config::public_origin()?;
+            let token = accounts_server::recovery::create(&db, account).await?;
+            println!("{origin}/accounts/recover#{token}");
+        }
         Command::Recompute { pool } => rating_store::recompute(&db, Some(pool), None, None)
             .await
             .map_err(|e| anyhow::anyhow!("{e:?}"))?,
@@ -211,7 +220,7 @@ async fn main() -> anyhow::Result<()> {
                 let credential = std::fs::read_to_string(&game.credential_file)?;
                 anyhow::ensure!(credential.trim().len() >= 32, "game credential too short");
                 sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,origin=excluded.origin,credential_hash=excluded.credential_hash")
-                    .bind(&game.id).bind(&game.display_name).bind(&game.origin).bind(Sha256::digest(credential.trim().as_bytes()).to_vec()).execute(&db).await?;
+                    .bind(&game.id).bind(&game.display_name).bind(&game.url).bind(Sha256::digest(credential.trim().as_bytes()).to_vec()).execute(&db).await?;
             }
         }
     }
