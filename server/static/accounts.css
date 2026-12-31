@@ -17,3 +17,6 @@ dialog{width:min(520px,calc(100% - 24px));max-height:calc(100dvh - 24px);overflo
 .steps{margin:12px 0;padding-left:24px;display:grid;gap:10px}
 @media(min-width:861px){#games:has(>:nth-child(7)){grid-template-columns:repeat(8,minmax(0,1fr))}#games:has(>:nth-child(7))>*{grid-column:span 2}#games:has(>:nth-child(7))>:nth-child(5):nth-last-child(3){grid-column:2/span 2}#games:has(>:nth-child(7)) .game-actions{flex-direction:column}}
 @media(min-width:641px) and (max-width:860px){#games>:last-child:nth-child(odd){grid-column:1/-1;justify-self:center;width:calc(50% - 8px)}}
+.login-choices{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}.login-choices>.accent{grid-column:1/-1}.login-choices>.card{margin:0;min-width:0}.login-choices+*{margin-top:20px}
+@media(max-width:640px){.login-choices{grid-template-columns:minmax(0,1fr)}}
+.card>.actions+.small,.card>.actions+.hint{margin-top:14px}.card>:last-child{margin-bottom:0}

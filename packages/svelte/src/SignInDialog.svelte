@@ -1,19 +1,27 @@
 <script lang="ts">
   import type { AccountsClient } from "@danteb/accounts-client";
+  import { accountStore } from "./store.js";
   let { client, open = $bindable(false) }: { client: AccountsClient; open?: boolean } = $props();
+  const account = $derived(accountStore(client));
   let dialog: HTMLDialogElement;
-  let popupBlocked = $state(false);
+  let failed = $state(false);
   $effect(() => { if (dialog) { if (open && !dialog.open) dialog.showModal(); else if (!open && dialog.open) dialog.close(); } });
-  function popup() { popupBlocked = !client.openPopup(); }
+  async function guest() {
+    failed = false;
+    try { await client.continueAsGuest(); open = false; } catch { failed = true; }
+  }
 </script>
 <dialog bind:this={dialog} onclose={() => open = false}>
-  <h2>One identity for all your games</h2>
-  <p>Keep playing as a guest, or save your account with a passkey, Discord, GitHub or Google.</p>
-  <p><a href={client.loginUrl("upgrade")} target="_blank" rel="noopener noreferrer">Save this guest account</a></p>
-  <p><a href={client.loginUrl()} target="_blank" rel="noopener noreferrer">Sign in to an existing account</a></p>
-  <p>If browser privacy settings block the embedded session, connect directly:</p>
-  <button onclick={popup}>Open first-party accounts window</button>
-  {#if popupBlocked}<p role="alert">Allow popups for this game, then try again.</p>{/if}
-  <button onclick={() => open = false}>Keep playing</button>
+  <h2>One account for all your games</h2>
+  <p><a href={client.loginUrl()} target="_blank" rel="noopener noreferrer">Sign in to your saved account</a></p>
+  {#if $account.account?.kind === "guest"}
+    <p>You're playing as the guest {$account.account.name}. Signing in leaves this guest behind. To keep it, save it instead.</p>
+    <p><a href={client.loginUrl("upgrade")} target="_blank" rel="noopener noreferrer">Save this guest account</a></p>
+  {:else if !$account.account}
+    <button onclick={guest}>Continue as guest</button>
+    <p>New here? <a href={client.loginUrl("signup")} target="_blank" rel="noopener noreferrer">Create a new account</a></p>
+  {/if}
+  {#if failed}<p role="alert">Could not continue as a guest. Please try again.</p>{/if}
+  <button onclick={() => open = false}>Close</button>
 </dialog>
 <style>dialog{max-width:28rem;border:1px solid #718096;border-radius:.8rem;padding:1.5rem;font:inherit}dialog::backdrop{background:#0008}button{font:inherit;margin:.3rem;cursor:pointer}</style>

@@ -37,7 +37,7 @@ describe("safe accounts responses", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it("uses safe handling for the game client's API and preserves auth refresh", async () => {
-    const client = new AccountsClient();
+    const client = new AccountsClient({ game: "skyjo" });
     const token = vi.spyOn(client, "getToken").mockResolvedValue("test-token");
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({ error: "unauthorized" }, { status: 401 }))

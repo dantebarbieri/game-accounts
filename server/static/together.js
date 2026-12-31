@@ -42,11 +42,11 @@ export function mountTogether(bearer, account, games) {
       el("input", { type: "checkbox", value: friend.id }),
       el("span", { textContent: `${formatAccountSymbol(friend.flag)} ${friend.name}` }),
       el("span", { className: "small", textContent: PRESENCE[friend.presence?.state] ?? "" }))));
-    byId("together-match").hidden = !game.matchmaking;
+    byId("together-match").hidden = !account || !game.matchmaking;
     byId("together-match-help").textContent = game.id === "sorry"
       ? "Sorry! needs four people looking at the same time, so this can take a while."
       : "Waits for someone else who is looking for a game right now.";
-    byId("together-solo").href = game.origin;
+    byId("together-solo").href = `${game.url}/`;
     tell(""); countChosen(); show("choices");
     dialog.showModal();
   };
@@ -62,7 +62,7 @@ export function mountTogether(bearer, account, games) {
   click("together-link", async () => {
     const party = await bearer("/v1/parties", { game: game.id }, "POST");
     byId("together-url").value = party.url;
-    byId("together-open").href = withName(party.url, account.name);
+    byId("together-open").href = withName(party.url, account?.name);
     show("ready");
   });
   byId("together-url").addEventListener("focus", event => event.target.select());
@@ -156,6 +156,16 @@ export function mountTogether(bearer, account, games) {
     const id = new URLSearchParams(location.search).get("friend");
     if (!id || !UUID.test(id)) return;
     const close = () => { byId("friend-link").hidden = true; history.replaceState(null, "", "/"); };
+    if (!account) {
+      const person = await bearer(`/v1/profiles/${id}`);
+      byId("friend-link-title").textContent = `Sign in to add ${person.name} as a friend`;
+      byId("friend-link-login").href = `/accounts/login?return_to=${encodeURIComponent(`/?friend=${id}`)}`;
+      byId("friend-link-login").hidden = false;
+      byId("friend-link-add").hidden = true;
+      byId("friend-link-close").addEventListener("click", close);
+      byId("friend-link").hidden = false;
+      return;
+    }
     if (id === account.id) return close();
     const [person] = await Promise.all([bearer(`/v1/profiles/${id}`), load()]);
     if (person.kind === "bot" || friends.some(friend => friend.id === id && friend.status === "accepted")) return close();

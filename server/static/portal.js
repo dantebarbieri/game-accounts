@@ -20,7 +20,7 @@ export const el = (tag, props = {}, ...children) => {
   node.append(...children.filter(Boolean));
   return node;
 };
-export const icon = id => el("img", { src: `/static/games/${Object.hasOwn(DETAILS, id) ? id : "game"}.svg`, alt: "", width: 72, height: 72 });
+export const icon = id => el("img", { src: `/accounts/static/games/${Object.hasOwn(DETAILS, id) ? id : "game"}.svg`, alt: "", width: 72, height: 72 });
 const rank = game => (ORDER.indexOf(game.id) + ORDER.length + 1) % (ORDER.length + 1);
 
 export function renderGames(games) {
@@ -29,7 +29,7 @@ export function renderGames(games) {
     const together = el("button", { type: "button", className: "together", hidden: true, textContent: "With friends" });
     together.dataset.game = game.id;
     together.setAttribute("aria-label", `Play ${game.name} with friends`);
-    const play = el("a", { className: "play", href: game.origin, textContent: "Play" });
+    const play = el("a", { className: "play", href: `${game.url}/`, textContent: "Play" });
     play.setAttribute("aria-label", `Play ${game.name}`);
     return el("li", { className: "game-tile" },
       icon(game.id),
@@ -68,9 +68,14 @@ function renderInvites(invites, games, name, dismiss) {
 }
 
 /** The game fills in this name, so nobody has to type it again. */
-export const withName = (url, name) => `${url}#name=${encodeURIComponent(name)}`;
+export const withName = (url, name) => name ? `${url}#name=${encodeURIComponent(name)}` : url;
 
+/** `account` is null for someone who is signed out: they can play and send links. */
 export async function mountPortal(bearer, account, games, pushKey) {
+  if (!account) {
+    await mountTogether(bearer, null, games).friendLink();
+    return;
+  }
   const guest = account.kind !== "full";
   document.getElementById("home-avatar").textContent = formatAccountSymbol(account.flag);
   document.getElementById("home-name").textContent = `${guest ? "Playing as" : "Hi,"} ${account.name}`;

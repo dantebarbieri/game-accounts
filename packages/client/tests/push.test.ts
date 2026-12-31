@@ -6,7 +6,7 @@ function worker(open: any[] = []) {
   const handlers: Record<string, (event: any) => void> = {};
   const shown: any[] = [], opened: string[] = [];
   runInNewContext(script, {
-    URL,
+    URL, location: { origin: "https://games.danteb.com" },
     self: {
       skipWaiting() {},
       addEventListener(type: string, handler: (event: any) => void) { handlers[type] = handler; },
@@ -21,7 +21,7 @@ describe("accounts push worker", () => {
     const { handlers, shown } = worker();
     handlers.push({ data: { json: () => ({ game: "stratego", match: "a-1", kind: "your_turn", url: "https://evil.test", opponent: "private-name" }) }, waitUntil() {} });
     expect(shown).toHaveLength(1);
-    expect(shown[0]).toMatchObject({ title: "Your turn", options: { data: { url: "https://stratego.danteb.com/?match=a-1" } } });
+    expect(shown[0]).toMatchObject({ title: "Your turn", options: { data: { url: "/stratego/?match=a-1" } } });
     expect(JSON.stringify(shown)).not.toContain("private-name");
     handlers.push({ data: { json: () => ({ game: "__proto__", match: "a", kind: "your_turn" }) }, waitUntil() {} });
     handlers.push({ data: { json: () => ({ game: "stratego", match: "../evil", kind: "your_turn" }) }, waitUntil() {} });
@@ -40,17 +40,17 @@ describe("accounts push worker", () => {
     await click(handlers);
     expect(opened).toEqual(["/"]);
     let focused = 0;
-    const second = worker([{ url: "https://accounts.danteb.com/settings" }, { url: "https://accounts.danteb.com/", focus() { focused++; } }]);
+    const second = worker([{ url: "https://games.danteb.com/accounts/settings" }, { url: "https://games.danteb.com/", focus() { focused++; } }]);
     await click(second.handlers);
     expect([focused, second.opened.length]).toEqual([1, 0]);
   });
   it("does not navigate to untrusted origins, credentials or paths", () => {
     const { handlers, opened } = worker();
-    for (const url of ["https://evil.test", "https://stratego.danteb.com.evil.test/", "https://stratego.danteb.com/evil", "https://user@stratego.danteb.com/"]) {
+    for (const url of ["https://evil.test/stratego/", "//evil.test/stratego/", "https://games.danteb.com.evil.test/stratego/", "/stratego/evil", "/stratego", "/unknown/", "/accounts/settings", "/", "https://user@games.danteb.com/stratego/", 5]) {
       handlers.notificationclick({ notification: { close() {}, data: { url } }, waitUntil() {} });
     }
     expect(opened).toEqual([]);
-    handlers.notificationclick({ notification: { close() {}, data: { url: "https://stratego.danteb.com/?match=a" } }, waitUntil() {} });
-    expect(opened).toEqual(["https://stratego.danteb.com/?match=a"]);
+    handlers.notificationclick({ notification: { close() {}, data: { url: "/stratego/?match=a" } }, waitUntil() {} });
+    expect(opened).toEqual(["https://games.danteb.com/stratego/?match=a"]);
   });
 });

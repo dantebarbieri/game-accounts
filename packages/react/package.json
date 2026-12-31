@@ -1,5 +1,5 @@
 {
-  "name": "@danteb/accounts-react", "version": "0.1.0", "type": "module",
+  "name": "@danteb/accounts-react", "version": "0.2.0", "type": "module",
   "files": ["dist"], "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
   "scripts": { "build": "tsc -p tsconfig.json", "check": "tsc -p tsconfig.json --noEmit", "test": "vitest run --passWithNoTests" },
   "dependencies": { "@danteb/accounts-client": "workspace:*" },

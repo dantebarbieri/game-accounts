@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { isTokenResponse, trustedReply } from "../src/protocol.js";
+import { isTokenResponse } from "../src/protocol.js";
 import { readEvents } from "../src/sse.js";
-describe("message trust boundary", () => {
-  const source = {} as Window;
-  it("requires both exact origin and the retained window handle", () => {
-    expect(trustedReply({ origin: "https://accounts.danteb.com", source }, "https://accounts.danteb.com", source)).toBe(true);
-    expect(trustedReply({ origin: "https://accounts.danteb.com.evil.test", source }, "https://accounts.danteb.com", source)).toBe(false);
-    expect(trustedReply({ origin: "https://accounts.danteb.com", source: {} as Window }, "https://accounts.danteb.com", source)).toBe(false);
-    expect(trustedReply({ origin: "https://accounts.danteb.com", source: null }, "https://accounts.danteb.com", null)).toBe(false);
-  });
+describe("token responses", () => {
   it("rejects malformed token results", () => {
     expect(isTokenResponse({ access_token: "x", expires_at: Infinity, account: { id: "1", name: "Guest", kind: "guest" } })).toBe(false);
     expect(isTokenResponse({ access_token: "x", expires_at: 123, account: { id: "1", name: "Guest", kind: "admin" } })).toBe(false);
