@@ -1,6 +1,6 @@
 # @danteb/accounts-svelte
 
-Svelte 5 source components and a readable store for accounts-client v0.3.1.
+Svelte 5 source components and a readable store for accounts-client v0.4.0.
 Your Svelte bundler compiles these components; no application CSS is required.
 
 ```svelte

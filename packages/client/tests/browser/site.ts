@@ -58,3 +58,4 @@ export const token = (page: Page, scope: string) => page.evaluate(async scope =>
 }, scope);
 export const hasSession = async (context: BrowserContext) => (await context.cookies(site)).some(cookie => cookie.name.startsWith("__Host-acct"));
 export { expect, test };
+export type { BrowserContext, Page };

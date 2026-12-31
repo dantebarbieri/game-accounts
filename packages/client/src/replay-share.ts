@@ -43,6 +43,25 @@ export async function replayLink({ game, localRef, token, method = "GET" }: Repl
   return typeof state.url === "string" ? `${window.location.origin}/${game}${state.url}` : null;
 }
 
+/**
+ * All of this player's links in one game, by `local_ref`, in one request.
+ * `undefined` means this game cannot share replays, so show no button.
+ */
+export async function sharedReplays({ game, token }: { game: string; token: string }): Promise<Map<string, string> | undefined> {
+  let response: Response;
+  try {
+    response = await fetch(`/${game}/api/shares`, {
+      cache: "no-store", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000)
+    });
+  } catch { throw new ReplayShareError(0); }
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new ReplayShareError(response.status);
+  // A web server that does not know the address may answer with the game's page.
+  const list = await response.json().catch(() => null) as { shares?: unknown } | null;
+  if (!list?.shares || typeof list.shares !== "object") return undefined;
+  return new Map(Object.entries(list.shares).map(([localRef, path]) => [localRef, `${window.location.origin}/${game}${path}`]));
+}
+
 /** Phones and tablets have a share sheet worth offering. */
 export const hasShareSheet = (): boolean =>
   typeof navigator.share === "function" && window.matchMedia("(pointer: coarse)").matches;
