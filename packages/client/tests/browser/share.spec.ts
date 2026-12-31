@@ -225,3 +225,75 @@ test("sharing fits the smallest phone, light and dark", async ({ page, context }
   await expect(field(page)).toBeVisible();
   await fits("share-link");
 });
+
+test("the dialog does not scroll sideways with text twice the size", async ({ page, context }) => {
+  await signIn(context, ADA);
+  await games(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`${accounts}/history`);
+  await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
+  const fits = async (name: string) => {
+    const [content, box] = await page.locator("dialog[open]").evaluate(node => [node.scrollWidth, node.clientWidth]);
+    expect(content).toBeLessThanOrEqual(box);
+    const close = (await dialog(page).getByRole("button", { name: "Close" }).boundingBox())!;
+    expect(close.width).toBeGreaterThanOrEqual(43.5);
+    expect(close.x + close.width).toBeLessThanOrEqual(320);
+    if (process.env.ACCOUNTS_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.ACCOUNTS_SCREENSHOT_DIR}/${name}-${test.info().project.name}.png` });
+  };
+  await row(page, "fc-1").getByRole("button").click();
+  await expect(dialog(page).getByRole("button", { name: "Make a link" })).toBeVisible();
+  await fits("large-before");
+  await press(page, "Make a link");
+  await expect(field(page)).toBeVisible();
+  await fits("large-link");
+});
+
+test("the page's shortcuts do not see keys pressed in the dialog", async ({ page, context }) => {
+  await signIn(context, ADA);
+  await games(page);
+  await page.goto(`${accounts}/history`);
+  await page.evaluate(() => {
+    const seen = (window as any).seen = [] as string[];
+    for (const type of ["keydown", "keyup"]) {
+      window.addEventListener(type, event => seen.push((event as KeyboardEvent).key));
+      document.addEventListener(type, event => seen.push((event as KeyboardEvent).key), true);
+    }
+  });
+  const seen = () => page.evaluate(() => (window as any).seen.splice(0));
+  await row(page, "fc-2").getByRole("button").click();
+  await field(page).focus();
+  for (const key of ["ArrowLeft", "ArrowRight", "Home", "Space"]) await page.keyboard.press(key);
+  // Plain text takes no focus, so these keys go to the page.
+  await dialog(page).getByText("Anyone with the link").click();
+  await page.keyboard.press("ArrowRight");
+  expect(await seen()).toEqual([]);
+
+  // Safari leaves buttons out of the Tab order unless the person turns that on.
+  if (test.info().project.name !== "webkit") {
+    await field(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(dialog(page).getByRole("button", { name: "Copy link" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(field(page)).toBeFocused();
+  }
+  await dialog(page).getByRole("button", { name: "Stop sharing" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page).getByRole("button", { name: "Make a link" })).toBeFocused();
+  expect(await seen()).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await seen();
+  await page.keyboard.press("ArrowRight");
+  expect(await seen()).toContain("ArrowRight");
+});
+
+test("the dialog says what each game reveals", async ({ page, context }) => {
+  await signIn(context, ADA);
+  await games(page, "full", [entry("pandemic", "Pandemic", "pa-1"), entry("flip7", "Flip 7", "f7-1")]);
+  await page.goto(`${accounts}/history`);
+  await row(page, "pa-1").getByRole("button").click();
+  await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game and see every card, with your name but nobody else’s.");
+  await page.keyboard.press("Escape");
+  await row(page, "f7-1").getByRole("button").click();
+  await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game, with your name but nobody else’s. It also gives away the order of the deck.");
+});

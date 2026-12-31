@@ -17,13 +17,16 @@ is the reference implementation.
   page and in the history always gives the same one.
 - "Stop sharing" kills a link for good. Sharing again later makes a new one, and the old
   one stays dead.
-- The whole game is shown, every hand included. The dialog says so before the link
+- The whole game is shown, with everything that was hidden during play, such as hands and
+  the order of the deck. The dialog says so before the link
   is made.
 - The sharer's name and the computer players' names are shown. Every other person is
   "Player 2" and so on, by seat, also if they forfeited to a computer.
 - Links do not expire. They stop when turned off, or when the sharer's account is
   deleted or suspended.
 - Nobody can share a game in which no person had an account.
+- A saved replay in a player's history can be shared. That includes a game played on the
+  device and uploaded later. A game that is only in the browser cannot be shared.
 
 ## Endpoints on the game's server
 
@@ -109,8 +112,9 @@ void openShareDialog({
 ```
 
 It says what is revealed, makes, sends, copies and stops the link, and handles focus, a
-session that ended and a server that is down. What it calls the hidden parts ("see every
-hand") is in `HIDDEN` in its source, by game. Colors follow the device unless the page sets
+session that ended and a server that is down. What each game
+reveals ("see every hand") is in `HIDDEN` and `revealed` in its source. While it is open, the
+page's own keyboard shortcuts see no keys. Colors follow the device unless the page sets
 `--share-surface`, `--share-text`, `--share-muted`, `--share-line`, `--share-accent`,
 `--share-on-accent`, `--share-error` and `--share-font`; a game with its own dark theme
 must set the colors.
@@ -155,6 +159,10 @@ older than the shared one and need not be copied.
    compile until someone decides about it. Take the seats from the game's record, not
    from the browser. Replace names **everywhere** they are stored: seats, embedded
    saves, histories, logs and any text made from them.
+   - Decide whose name to hide by who **sat** there, not by who plays the seat now. A bot
+     that takes over a seat can keep the person's name, and even their account.
+   - A bot's strategy name can be free text that a player typed. Publish only names, or
+     parts of names, that the game itself defines.
 4. Add the three participant routes, `GET /api/shares`, `GET /api/shared/{token}` and the
    two limits. Everything is on one address, so no CORS is needed. `/api/shares` is short:
 
@@ -184,7 +192,9 @@ older than the shared one and need not be copied.
 **Page**
 
 8. Once the account is known, ask `replayLink`. Show "Share replay" only if the answer is
-   not `undefined`, on the finished online game and on `/replay/{local_ref}`.
+   not `undefined`, on the finished online game and on `/replay/{local_ref}`. The page may
+   not know the `local_ref` when the game ends. The server can then send it with the final
+   state, only to seats that may share: Skyjo has an optional `replay_ref` for this.
 9. The button calls `openShareDialog`. Load that module when the button appears, not when it
    is pressed. Map the `--share-*` colors to the game's own.
 10. `/shared/{token}`: the normal viewer without asking for an account, `hideFromSearch()`

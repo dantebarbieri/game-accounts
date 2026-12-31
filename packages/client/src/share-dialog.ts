@@ -21,7 +21,11 @@ export interface ShareDialogOptions {
 }
 
 /** What nobody else saw during the game, where it is not a hand of cards. */
-const HIDDEN: Record<string, string> = { sorry: "card", stratego: "piece" };
+const HIDDEN: Record<string, string> = { pandemic: "card", sorry: "card", stratego: "piece" };
+const revealed = (game: string) => game === "flip7"
+  // Every card is dealt face up, but the replay has the seed, and so the cards nobody drew.
+  ? "Anyone with the link can watch this whole game, with your name but nobody else’s. It also gives away the order of the deck."
+  : `Anyone with the link can watch this whole game and see every ${HIDDEN[game] ?? "hand"}, with your name but nobody else’s.`;
 const SIGNED_OUT = "You are not signed in anymore. Sign in again to share this game.";
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
 
@@ -37,11 +41,11 @@ const STYLE = `
   }
   *, ::before, ::after { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  dialog { width: min(30rem, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; margin: auto; padding: 1.25rem;
+  dialog { width: min(30rem, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: auto; overflow-wrap: anywhere; margin: auto; padding: min(1.25rem, 6vw);
     border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--text);
     font: 400 1rem/1.5 var(--share-font, system-ui, sans-serif); text-align: start; }
   dialog::backdrop { background: #0009; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: min(1rem, 3vw); }
   h2 { margin: 0; font-size: 1.2rem; line-height: 1.3; outline: none; }
   p { margin: .75rem 0 0; }
   label { display: block; margin-top: 1rem; font-size: .875rem; font-weight: 600; }
@@ -52,7 +56,7 @@ const STYLE = `
   button.main { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
   button:disabled { opacity: .6; cursor: wait; }
   :is(button, input):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  .close { flex-shrink: 0; padding: 0; border-color: transparent; }
+  .close { flex-shrink: 0; min-width: 44px; padding: 0; border-color: transparent; }
   .row { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
   .row > button { flex: 1 1 auto; }
   .stop { margin-top: 1rem; padding-top: .25rem; border-top: 1px solid var(--line); }
@@ -115,7 +119,7 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
   problem.setAttribute("role", "alert");
   const dialog = make("dialog", {},
     make("header", {}, heading, close),
-    make("p", { id: "about", textContent: `Anyone with the link can watch this whole game and see every ${HIDDEN[game] ?? "hand"}, with your name but nobody else’s.` }),
+    make("p", { id: "about", textContent: revealed(game) }),
     linked, first, status, problem);
   dialog.setAttribute("aria-labelledby", "title");
   dialog.setAttribute("aria-describedby", "about");
@@ -205,10 +209,17 @@ export function openShareDialog(options: ShareDialogOptions): Promise<void> {
   });
   const leave = () => dialog.close();
   window.addEventListener("popstate", leave);
+  // The page's own shortcuts must not see keys meant for the dialog. From in here they seem to
+  // come from no text field, and after a click on plain text they come from the page itself.
+  // What the browser does with a key, such as Escape and Tab, does not depend on this.
+  const keys = ["keydown", "keypress", "keyup"];
+  const keep = (event: Event) => { if (dialog.open) event.stopImmediatePropagation(); };
+  for (const key of keys) window.addEventListener(key, keep, true);
   return new Promise(resolve => {
     dialog.addEventListener("close", () => {
       request++;
       window.removeEventListener("popstate", leave);
+      for (const key of keys) window.removeEventListener(key, keep, true);
       host.remove();
       options.opener?.focus();
       resolve();
