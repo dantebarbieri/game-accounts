@@ -1872,7 +1872,10 @@ async fn a_game_that_is_not_set_up_is_politely_refused(db: PgPool) {
 /// name the account to a game that connects long after the deletion.
 #[sqlx::test(migrations = "./migrations")]
 async fn games_learn_of_a_deleted_account_however_late_they_connect(db: PgPool) {
-    let state = setup(db).await;
+    let mut state = setup(db).await;
+    // The stream ends once the other half is gone.
+    let (_running, shutdown) = tokio::sync::watch::channel(false);
+    state.shutdown = shutdown;
     state.auth.initialize_keys().await.unwrap();
     let (gone, stays) = (account(&state).await, account(&state).await);
     let token = bearer(&state, gone).await;
