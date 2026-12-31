@@ -11,8 +11,8 @@ import uuid
 
 PUBLIC = os.environ.get("SMOKE_PUBLIC_URL", "http://accounts:8080")
 INTERNAL = os.environ.get("SMOKE_INTERNAL_URL", "http://172.30.239.2:8081")
-ORIGIN = "https://accounts.localhost"
-GAME_ORIGIN = "https://stratego.localhost"
+ORIGIN = "https://games.localhost"
+BASE = "/accounts"
 SECRETS = os.environ.get("SMOKE_SECRETS_DIR", "/secrets")
 
 
@@ -38,7 +38,7 @@ class Browser:
         elif self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         request = urllib.request.Request(
-            PUBLIC + path,
+            PUBLIC + BASE + path,
             method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers=headers,
@@ -61,28 +61,33 @@ class Browser:
     def session(self, action):
         result = self.call(
             "POST", "/v1/session/" + action,
-            {"embedder_origin": GAME_ORIGIN, "scope": "accounts"}, cookie=True,
+            {"game": "stratego", "scope": "accounts"}, cookie=True,
         )
-        self.token = result["access_token"]
+        self.token = result.get("access_token")
         self.account = result["account"]
         return result
 
     def upgrade(self):
-        self.session("ensure")
+        assert self.session("ensure") == {"account": None}
+        self.session("guest")
         original = self.account["id"]
         flow = self.call(
             "POST", "/v1/auth/flows",
-            {"op": "upgrade", "provider": "dev-fake", "return_to": GAME_ORIGIN,
+            {"op": "upgrade", "provider": "dev-fake", "return_to": "/stratego/",
              "dev_subject": "smoke-" + original},
             cookie=True,
         )
         url = urllib.parse.urlsplit(flow["url"])
         authorization = self.call(
-            "GET", url.path + "?" + url.query,
+            "GET", url.path.removeprefix(BASE) + "?" + url.query,
             cookie=True, expected=303,
         )
         callback = urllib.parse.urlsplit(authorization["Location"])
-        self.call("GET", callback.path + "?" + callback.query, cookie=True, expected=303)
+        done = self.call(
+            "GET", callback.path.removeprefix(BASE) + "?" + callback.query,
+            cookie=True, expected=303,
+        )
+        assert done["Location"] == "/stratego/"
         self.session("refresh")
         assert self.account["id"] == original
         assert self.account["kind"] == "full"
@@ -109,7 +114,7 @@ def internal(method, path, body, game="stratego", expected=200):
 def main():
     for _ in range(60):
         try:
-            with urllib.request.urlopen(PUBLIC + "/v1/ready", timeout=2) as response:
+            with urllib.request.urlopen(PUBLIC + BASE + "/v1/ready", timeout=2) as response:
                 assert response.status == 200
             break
         except (OSError, AssertionError):
@@ -182,7 +187,7 @@ def main():
     assert bob.call("GET", "/v1/me/history?result=loss")["items"][0]["id"] == entry["id"]
     kinds = [item["kind"] for item in alice.call("GET", "/v1/me/activity")["items"]]
     assert kinds.count("game_finished") == 1, kinds
-    print("PASS guest -> fake OAuth upgrade -> reservation -> open -> result -> public rating; idempotency and game isolation")
+    print("PASS signed out -> guest -> fake OAuth upgrade -> reservation -> open -> result -> public rating; idempotency and game isolation")
     print("PASS match-derived history -> game history report (idempotent, conflict-safe) -> owner-only detail and activity")
 
 

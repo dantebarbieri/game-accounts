@@ -21,8 +21,12 @@ Game paths are the registry IDs: `skyjo`, `sorry`, `pandemic`, `stratego`,
 `ACCOUNTS_PUBLIC_URL` stays a bare origin, `https://games.danteb.com`. It is the
 token issuer and the passkey host. The `/accounts` prefix is fixed in the
 service and client. In `games.json`, `origin` is replaced by `url`, for example
-`https://games.danteb.com/skyjo`, without a trailing slash. Internal APIs do not
-change.
+`https://games.danteb.com/skyjo`, without a trailing slash. It must be exactly
+`ACCOUNTS_PUBLIC_URL`, `/` and the game's ID. The database column keeps its old
+name, `games.origin`. In `/accounts/v1/config`, each `game_options` entry has
+`url` instead of `origin`, and the old `games` map is gone. Internal APIs do not
+change, but `ACCOUNTS_PUBLIC_URL` must change in every game server too, because it
+is the token issuer.
 
 ## Proxy
 
@@ -37,7 +41,12 @@ logs query strings, because some games put seat tokens in WebSocket URLs.
   frame, popup, `postMessage` or CORS.
 - Requests name their audience with `game` (a registry ID) instead of
   `embedder_origin`. The exact `Origin` and JSON checks stay.
-- One Web Lock, `acct-session`, covers cookie changes in every tab and game.
+- One Web Lock, `acct-session`, covers cookie changes in every tab and game. One
+  BroadcastChannel, `accounts-session-invalidated`, tells other tabs that the
+  session changed.
+- `return_to` is a path on this site: `/`, anything under `/{game}/` for a known
+  game, `/accounts/settings` or `/accounts/history`, each with an optional query
+  and no fragment. Everything else is refused.
 - Admin and sign-in method changes still need a recent passkey check.
 
 ### Guests are never created by accident
@@ -53,6 +62,8 @@ Opening any page while signed out leaves the visitor signed out:
   with code `signed_out` and never prompts or creates anything.
 - Signed-out pages lead with "Sign in". "Continue as guest" is secondary.
   Creating a new saved account is a separate, clearly named action.
+- Without an account, visitors can still see a player's public profile and create
+  a party link. Inviting friends and matchmaking need an account.
 - Signing in from a guest says which guest is being left, and never merges.
 
 Games keep letting people play by name without an account.
@@ -71,6 +82,8 @@ ratings and friends keep their IDs and are untouched.
 - The page shows the account's name, then adds a passkey. Finishing uses up the
   link, signs out the account's other sessions and writes an audit entry.
   Opening the page alone uses up nothing.
+- The page sends the token in a JSON body to `/accounts/v1/auth/recover/check` and
+  `/accounts/v1/auth/recover/start`, then finishes like any new passkey.
 
 ## Game frontends
 
@@ -106,5 +119,14 @@ unsent local results, online seats and alert sign-ups.
    and an old installed app.
 6. Create the other accounts' links.
 
-To roll back, restore the previous pins, `games.json` and proxy hosts. The
-database changes are additive, and old passkeys work again on the old host.
+To roll back, stop Accounts and run this in its database, because the previous
+release refuses to start when it finds a migration it does not know:
+
+```sql
+DELETE FROM _sqlx_migrations WHERE version = 6;
+```
+
+Then restore the previous pins, `games.json`, `ACCOUNTS_PUBLIC_URL` and proxy
+hosts. The database changes are additive, and old passkeys work again on the old
+host. Deploying this release again reapplies the migration safely. Releases from
+this one on accept newer migrations, so later rollbacks do not need this step.

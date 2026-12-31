@@ -9,7 +9,7 @@ test -f /secrets/stratego.credential || openssl rand -hex 32 > /secrets/stratego
 chmod 0444 /secrets/signing.pem /secrets/rotate.key /secrets/pandemic.credential /secrets/stratego.credential
 cat > /secrets/games.json <<'JSON'
 [
- {"id":"pandemic","display_name":"Pandemic","origin":"https://pandemic.localhost","credential_file":"/secrets/pandemic.credential"},
- {"id":"stratego","display_name":"Stratego","origin":"https://stratego.localhost","credential_file":"/secrets/stratego.credential"}
+ {"id":"pandemic","display_name":"Pandemic","url":"https://games.localhost/pandemic","credential_file":"/secrets/pandemic.credential"},
+ {"id":"stratego","display_name":"Stratego","url":"https://games.localhost/stratego","credential_file":"/secrets/stratego.credential"}
 ]
 JSON

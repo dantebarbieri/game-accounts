@@ -1,10 +1,12 @@
 # Party links
 
 A party link lets people play one game together from the games portal or a text
-message: `{game origin}/party/{party_id}`. The first person to open it gets a
+message: `{game url}/party/{party_id}`, such as
+`https://games.danteb.com/skyjo/party/{party_id}`. The first person to open it gets a
 new room; everyone after that joins the same room. Accounts and the game never
-talk to each other about it, so it also works for people who are signed out, and
-in browsers that block the shared account frame (all iPhone browsers).
+talk to each other about it, so it also works for people who are signed out.
+Signed-out visitors can also create a link; inviting friends by name needs an
+account.
 
 ## Party id
 
@@ -13,6 +15,9 @@ and is the only thing needed to join, exactly like a room code. Games treat it
 as opaque and reject anything that is not a UUID.
 
 ## Game server: `POST /api/party/{party_id}`
+
+Paths below are the game's own. In the browser they start with `/{game}`
+(docs/single-origin.md).
 
 Request: `{"player_name": "Mom"}`, plus the game's usual optional
 `Authorization: Bearer <game token>`. Name handling, identity, rate limits and
@@ -57,6 +62,6 @@ service worker in a way that hides a new deploy.
 ## "All games" link
 
 Every game's site header (or its home and lobby pages, if there is no shared
-header) has a plain link "All games" to `https://accounts.danteb.com/`. It
+header) has a plain link "All games" to `/`. It
 opens in the same tab. During a live game, follow how the game already handles
 its other header links, so nobody loses a game by tapping it.
