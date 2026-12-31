@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { accounts, asGuest, expect, install, shot, site, test } from "./site.js";
+import { accounts, asGuest, backend, expect, install, shot, site, test } from "./site.js";
 test.beforeEach(async ({ context }) => { await install(context); await asGuest(context); });
 // Icons can still be loading when a test ends; don't fail the next one for it.
 test.afterEach(({ context }) => context.unrouteAll({ behavior: "ignoreErrors" }));
@@ -32,7 +32,7 @@ test("a guest can pick any game, continue one and find sign-in", async ({ page }
 test("rows of games stay balanced, also without the newest game", async ({ page }) => {
   let without = "";
   await page.route(`${accounts}/v1/config`, async route => {
-    const config = await (await route.fetch({ url: "http://localhost:4310/accounts/v1/config" })).json();
+    const config = await (await route.fetch({ url: `${backend}/accounts/v1/config` })).json();
     config.game_options = config.game_options.filter((game: { id: string }) => game.id !== without);
     return route.fulfill({ json: config });
   });
@@ -91,9 +91,9 @@ test("shared links have a preview and every referenced asset exists", async ({ p
   expect(image).toMatch(/^https:\/\//);
   for (const property of ["og:title", "og:description"]) await expect(page.locator(`meta[property="${property}"]`)).toHaveAttribute("content", /.+/);
   const assets = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]').evaluateAll(links => links.map(link => link.getAttribute("href")!));
-  const manifest = await (await request.get("http://localhost:4310/manifest.webmanifest")).json();
+  const manifest = await (await request.get(`${backend}/manifest.webmanifest`)).json();
   assets.push(...manifest.icons.map((icon: { src: string }) => icon.src));
-  for (const path of [new URL(image!).pathname, ...assets]) expect((await request.get(`http://localhost:4310${path}`)).ok(), path).toBe(true);
+  for (const path of [new URL(image!).pathname, ...assets]) expect((await request.get(`${backend}${path}`)).ok(), path).toBe(true);
 });
 
 const friends = [
@@ -162,7 +162,7 @@ test("a friend link asks before adding", async ({ page }) => {
 });
 
 const pushConfig = (page: Page) => page.route(`${accounts}/v1/config`, async route => {
-  const config = await (await route.fetch({ url: "http://localhost:4310/accounts/v1/config" })).json();
+  const config = await (await route.fetch({ url: `${backend}/accounts/v1/config` })).json();
   return route.fulfill({ json: { ...config, vapid_public_key: "AQID" } });
 });
 test("invite alerts can be turned on, even after another account used this browser", async ({ page }) => {

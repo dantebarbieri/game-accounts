@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 const staticDir = new URL("../../../server/static/", import.meta.url);
 const distDir = new URL("../dist/", import.meta.url);
-const site = "https://games.danteb.test", port = 4310;
+const site = "https://games.danteb.test", port = Number(process.env.ACCOUNTS_MOCK_PORT ?? 4310);
 const games = [["stratego","Stratego"],["skyjo","Skyjo"],["sorry","Sorry!"],["pandemic","Pandemic"],["fivecrowns","Five Crowns"],["flip7","Flip 7"],["rage","Rage"]];
 const isGame = id => games.some(([game]) => game === id);
 let guest = 0, active = 0, maxActive = 0, calls = 0, stale = false, sseConnections = 0;
@@ -60,7 +60,7 @@ self.addEventListener("message", event => event.waitUntil(clients.matchAll({ typ
     req.on("close", () => clearInterval(timer));
     return;
   }
-  if (["/claim/skyjo", "/settings", "/login", "/history", "/recover"].includes(path) || path.startsWith("/profiles/")) file = "index.html";
+  if (["/claim/skyjo", "/settings", "/login", "/history", "/recover", "/manual/claim"].includes(path) || path.startsWith("/profiles/")) file = "index.html";
   if (/^\/static\/(games\/)?[a-z0-9.-]+$/.test(path)) file = path.slice(8);
   if (file) file = new URL(file, staticDir);
   if (/^\/dist\/[a-z.-]+$/.test(path)) file = new URL(path.slice(6), distDir);

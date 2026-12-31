@@ -438,6 +438,9 @@ pnpm --filter @danteb/accounts-client test:browser:install
 pnpm --filter @danteb/accounts-client test:browser
 ```
 
+The browser tests' mock site listens on port 4310. If that port is taken, set
+`ACCOUNTS_MOCK_PORT` to a free one.
+
 Real-provider consent, physical passkey devices, push-vendor delivery and actual
 Safari are not replaced by the fake-provider/headless tests. Validate their
 production registrations and devices before public launch. Correspondence seeks,
