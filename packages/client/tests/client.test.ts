@@ -169,3 +169,28 @@ it("handles a stream that is already broken when it is canceled", async () => {
     expect(rejected).not.toHaveBeenCalled();
   } finally { process.off("unhandledRejection", rejected); }
 });
+
+it("saves, links and claims hand-scored games with the account token", async () => {
+  const sent: { url: string; method: string; body: unknown; auth: string | null }[] = [];
+  const base = (globalThis.fetch as any).getMockImplementation();
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+    if (!url.includes("manual")) return base(url, init);
+    sent.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : null, auth: new Headers(init.headers).get("Authorization") });
+    return Response.json({ ok: true });
+  }));
+  const sheet = { version: 1 as const, kind: "manual" as const, game: "skyjo", id: "c1", startedAt: null, finishedAt: "2026-12-01T00:00:00Z", players: [{ seatId: "s1", name: "Ada" }], rounds: [{ scores: { s1: 3 } }] };
+  await client.saveManualGame(sheet, { recorderSeat: "s1" });
+  await client.createClaimLinks("c1");
+  await client.revokeClaimLinks("c1", ["s2", "s3"]);
+  await client.claimManualSeat("secret");
+  await client.deleteManualGame("c1");
+  expect(sent.map(s => `${s.method} ${s.url}`)).toEqual([
+    "POST /accounts/v1/me/manual-games", "POST /accounts/v1/me/manual-games/c1/claim-links",
+    "DELETE /accounts/v1/me/manual-games/c1/claim-links?seat=s2&seat=s3", "POST /accounts/v1/manual-claims/claim",
+    "DELETE /accounts/v1/me/manual-games/c1"
+  ]);
+  expect(sent[0].body).toEqual({ game: sheet, recorder_seat: "s1" });
+  expect(sent[1].body).toEqual({});
+  expect(sent[3].body).toEqual({ token: "secret" });
+  expect(sent.every(s => s.auth === "Bearer t")).toBe(true);
+});

@@ -255,7 +255,7 @@ pub async fn method_activity(
     activity(conn, account, kind, None, None, json!({"method":method})).await
 }
 
-async fn insert(
+pub(crate) async fn insert(
     conn: &mut PgConnection,
     game: &str,
     local: Uuid,
@@ -379,7 +379,11 @@ pub async fn report(
     .await?;
     let mut reuse = None;
     if let Some(row) = existing {
-        if row.get::<String, _>("source") == "report" {
+        let source: String = row.get("source");
+        if source == "manual" {
+            return Err(ApiError::conflict("history_conflict"));
+        }
+        if source == "report" {
             return if row.get::<Option<Vec<u8>>, _>("report_sha256") == Some(hash) {
                 Ok(Json(json!({"status":"duplicate"})))
             } else {
@@ -414,7 +418,7 @@ pub async fn from_match(conn: &mut PgConnection, match_id: Uuid) -> ApiResult<()
         .execute(&mut *conn)
         .await?;
     let linked =
-        sqlx::query("UPDATE history_games SET match_id=$3 WHERE game_id=$1 AND local_ref=$2")
+        sqlx::query("UPDATE history_games SET match_id=$3 WHERE game_id=$1 AND local_ref=$2 AND source<>'manual'")
             .bind(&game)
             .bind(local)
             .bind(match_id)
@@ -570,6 +574,17 @@ fn player_names() -> &'static str {
     "(SELECT coalesce(jsonb_agg(jsonb_build_object('seat',p.seat,'kind',p.kind,'account_id',CASE WHEN a.status='deleted' THEN NULL ELSE p.account_id END,'name',CASE WHEN a.status='deleted' THEN 'Deleted player' WHEN a.id IS NOT NULL THEN a.name::text ELSE coalesce(p.display_name,CASE p.kind WHEN 'guest' THEN 'Guest' WHEN 'bot' THEN 'Bot' ELSE 'Anonymous' END) END,'bot_strategy',p.bot_strategy,'bot_difficulty',p.bot_difficulty,'result',p.result,'place',p.place,'end',p.end_kind,'score',p.score,'scores',p.scores,'side',p.side) ORDER BY p.seat),'[]'::jsonb) FROM history_players p LEFT JOIN accounts a ON a.id=p.account_id WHERE p.history_id=h.id)"
 }
 
+/// Manual games: who recorded them. `None` for verified games.
+fn recorded_by(r: &sqlx::postgres::PgRow) -> Value {
+    r.get::<Option<Uuid>, _>("recorder_id").map_or(
+        Value::Null,
+        |id| json!({"id":id,"name":r.get::<Option<String>,_>("recorder_name")}),
+    )
+}
+const RECORDER: &str =
+    "LEFT JOIN manual_games m ON m.history_id=h.id LEFT JOIN accounts ra ON ra.id=m.recorder";
+const RECORDER_COLUMNS: &str = "h.source,ra.id AS recorder_id,CASE WHEN ra.status='deleted' THEN 'Deleted player' ELSE ra.name::text END AS recorder_name";
+
 fn replay_url(origin: &str, local: Uuid, replay: &Value) -> Option<String> {
     (replay.get("available").and_then(Value::as_bool) != Some(false))
         .then(|| format!("{origin}/replay/{local}"))
@@ -598,7 +613,7 @@ pub async fn list(
         _ => return Err(ApiError::bad("invalid_sort")),
     };
     let mut q: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT e.history_id,e.game_id,e.ended_at,e.result,e.end_kind,e.place,e.score,e.scores,e.rated,e.duration_secs,e.has_bot,e.facets,e.seat,h.local_ref,h.variant,h.score_order,h.replay,h.end_kind AS game_end,g.display_name,g.origin,{} AS players FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=e.game_id WHERE e.account_id=",
+        "SELECT e.history_id,e.game_id,e.ended_at,e.result,e.end_kind,e.place,e.score,e.scores,e.rated,e.duration_secs,e.has_bot,e.facets,e.seat,h.local_ref,h.variant,h.score_order,h.replay,h.end_kind AS game_end,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS} FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=e.game_id {RECORDER} WHERE e.account_id=",
         player_names()
     ));
     q.push_bind(me);
@@ -786,6 +801,7 @@ pub async fn list(
                 "seat": r.get::<i32,_>("seat"), "players": r.get::<Value,_>("players"),
                 "replay_url": replay_url(&r.get::<String,_>("origin"), local, &replay),
                 "replay": replay,
+                "source": r.get::<String,_>("source"), "recorded_by": recorded_by(r),
             })
         })
         .collect::<Vec<_>>();
@@ -799,7 +815,7 @@ pub async fn detail(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let me = crate::social::actor(&state, &headers).await?;
-    let r = sqlx::query(&format!("SELECT h.*,e.seat,g.display_name,g.origin,{} AS players FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=h.game_id WHERE e.account_id=$1 AND e.history_id=$2", player_names()))
+    let r = sqlx::query(&format!("SELECT h.*,e.seat,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS},m.record AS manual_record FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=h.game_id {RECORDER} WHERE e.account_id=$1 AND e.history_id=$2", player_names()))
         .bind(me).bind(id).fetch_optional(&state.db).await?.ok_or_else(ApiError::not_found)?;
     let local: Uuid = r.get("local_ref");
     let replay: Value = r.get("replay");
@@ -813,7 +829,10 @@ pub async fn detail(
         "score_order": r.get::<Option<String>,_>("score_order"), "metadata": r.get::<Value,_>("metadata"),
         "seat": r.get::<i32,_>("seat"), "players": r.get::<Value,_>("players"),
         "replay_url": replay_url(&r.get::<String,_>("origin"), local, &replay), "replay": replay,
-        "source": r.get::<String,_>("source"),
+        "source": r.get::<String,_>("source"), "recorded_by": recorded_by(&r),
+        "manual": r.get::<Option<Value>,_>("manual_record").map(|record| json!({
+            "players": record.get("players"), "rounds": record.get("rounds"),
+        })),
     })))
 }
 
@@ -872,7 +891,7 @@ pub async fn feed(
 }
 
 pub async fn export(conn: &mut PgConnection, me: Uuid) -> ApiResult<(Value, Value)> {
-    let history: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',h.game_id,'local_ref',h.local_ref,'ended_at',h.ended_at,'result',e.result,'end',e.end_kind,'place',e.place,'score',e.score,'scores',e.scores,'rated',e.rated,'metadata',h.metadata) FROM history_entries e JOIN history_games h ON h.id=e.history_id WHERE e.account_id=$1 ORDER BY e.ended_at")
+    let history: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',h.game_id,'local_ref',h.local_ref,'ended_at',h.ended_at,'result',e.result,'end',e.end_kind,'place',e.place,'score',e.score,'scores',e.scores,'rated',e.rated,'metadata',h.metadata,'source',h.source) FROM history_entries e JOIN history_games h ON h.id=e.history_id WHERE e.account_id=$1 ORDER BY e.ended_at")
         .bind(me).fetch_all(&mut *conn).await?;
     let activity: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'other_account',other_account,'game',game_id,'payload',payload,'created_at',created_at) FROM activity WHERE account_id=$1 ORDER BY id")
         .bind(me).fetch_all(&mut *conn).await?;
@@ -882,6 +901,7 @@ pub async fn export(conn: &mut PgConnection, me: Uuid) -> ApiResult<(Value, Valu
 /// Account deletion: drop the owner's private rows and the name snapshot in
 /// other players' history; seats stay as an anonymous reference.
 pub async fn forget(conn: &mut PgConnection, me: Uuid) -> ApiResult<()> {
+    crate::manual::forget(&mut *conn, me).await?;
     for query in [
         "DELETE FROM history_entries WHERE account_id=$1",
         "DELETE FROM activity WHERE account_id=$1",

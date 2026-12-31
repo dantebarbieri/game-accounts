@@ -10,6 +10,8 @@ export type { Account, Scope, TokenResponse, ServerEvent };
 import { historyQuery, type ActivityItem, type HistoryDetail, type HistoryFilter, type HistoryFilters, type HistoryItem, type Page } from "./history.js";
 export { historyQuery };
 export type * from "./history.js";
+import type { ManualClaimCheck, ManualClaimLink, ManualClaimResult, ManualGame, ManualSaveResult, ManualSheet } from "./manual.js";
+export type * from "./manual.js";
 
 export interface ActiveGame {
   match: string; game: string; url: string; your_turn: boolean;
@@ -255,6 +257,50 @@ export class AccountsClient {
   getHistory(filter: HistoryFilter = {}): Promise<Page<HistoryItem>> { return this.api(`/v1/me/history?${historyQuery(filter)}`); }
   getHistoryEntry(id: string): Promise<HistoryDetail> { return this.api(`/v1/me/history/${encodeURIComponent(id)}`); }
   getHistoryFilters(): Promise<HistoryFilters> { return this.api("/v1/me/history/filters"); }
+  /**
+   * Saves a finished hand-scored game to the signed-in saved account, or updates it:
+   * the sheet's `id` identifies it. `recorderSeat` is the recorder's own seat, if they played.
+   * Guests get `full_account_required` (403). See docs/manual-games.md.
+   */
+  saveManualGame(sheet: ManualSheet, options: { recorderSeat?: string | null } = {}): Promise<ManualSaveResult> {
+    return this.api("/v1/me/manual-games", { method: "POST", body: JSON.stringify({ game: sheet, recorder_seat: options.recorderSeat ?? null }) });
+  }
+  /** Removes it from every player's history. Resolves `{deleted:false}` when it was not saved. */
+  deleteManualGame(clientId: string): Promise<{ deleted: boolean }> {
+    return this.api(`/v1/me/manual-games/${encodeURIComponent(clientId)}`, { method: "DELETE" });
+  }
+  getManualGame(clientId: string): Promise<ManualGame> { return this.api(`/v1/me/manual-games/${encodeURIComponent(clientId)}`); }
+  /** Games this account recorded, most recently saved first. */
+  listManualGames(options: { game?: string; limit?: number; cursor?: string } = {}): Promise<Page<ManualGame>> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) if (value !== undefined) params.set(key, String(value));
+    return this.api(`/v1/me/manual-games?${params}`);
+  }
+  /** New single-use links, by default for every open seat but the recorder's. Each replaces that seat's earlier link. */
+  createClaimLinks(clientId: string, seats?: string[]): Promise<{ links: ManualClaimLink[] }> {
+    return this.api(`/v1/me/manual-games/${encodeURIComponent(clientId)}/claim-links`, { method: "POST", body: JSON.stringify(seats ? { seats } : {}) });
+  }
+  /** Revokes pending links; all of them without `seats`. */
+  revokeClaimLinks(clientId: string, seats: string[] = []): Promise<{ revoked: number }> {
+    const params = new URLSearchParams();
+    seats.forEach(seat => params.append("seat", seat));
+    return this.api(`/v1/me/manual-games/${encodeURIComponent(clientId)}/claim-links?${params}`, { method: "DELETE" });
+  }
+  /** The recorder undoes someone's claim. */
+  releaseManualSeat(clientId: string, seatId: string): Promise<{ released: boolean }> {
+    return this.api(`/v1/me/manual-games/${encodeURIComponent(clientId)}/seats/${encodeURIComponent(seatId)}`, { method: "DELETE" });
+  }
+  /** What a claim link offers, without using it. */
+  checkManualClaim(token: string): Promise<ManualClaimCheck> {
+    return this.api("/v1/manual-claims/check", { method: "POST", body: JSON.stringify({ token }) });
+  }
+  claimManualSeat(token: string): Promise<ManualClaimResult> {
+    return this.api("/v1/manual-claims/claim", { method: "POST", body: JSON.stringify({ token }) });
+  }
+  /** A player who claimed a seat takes the game out of their own history. */
+  leaveManualGame(historyId: string): Promise<{ ok: true }> {
+    return this.api(`/v1/me/history/${encodeURIComponent(historyId)}`, { method: "DELETE" });
+  }
   async resync(): Promise<void> {
     const generation = this.generation;
     const [games, matchmaking] = await Promise.all([

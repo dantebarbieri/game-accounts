@@ -7,6 +7,7 @@ pub mod history;
 pub mod http;
 pub mod keys;
 pub mod legacy;
+pub mod manual;
 pub mod matches;
 pub mod matchmaking;
 pub mod oauth;

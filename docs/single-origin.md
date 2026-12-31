@@ -45,7 +45,8 @@ logs query strings, because some games put seat tokens in WebSocket URLs.
   BroadcastChannel, `accounts-session-invalidated`, tells other tabs that the
   session changed.
 - `return_to` is a path on this site: `/`, anything under `/{game}/` for a known
-  game, `/accounts/settings` or `/accounts/history`, each with an optional query
+  game, `/accounts/settings`, `/accounts/history` or `/accounts/manual/claim`
+  (see `docs/manual-games.md`), each with an optional query
   and no fragment. Everything else is refused.
 - Admin and sign-in method changes still need a recent passkey check.
 

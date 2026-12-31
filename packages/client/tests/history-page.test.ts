@@ -34,6 +34,17 @@ describe("accounts history page", () => {
     expect(missing.querySelector("a")).toBeNull();
     expect(missing.textContent).toContain("Replay unavailable");
   });
+  it("tags hand-scored games and never offers a replay", () => {
+    const manual = item({ source: "manual", recorded_by: { id: "r", name: "Rita" }, replay_url: null, replay: { available: false }, end: "completed" });
+    const li = renderHistoryItem(manual, "a") as HTMLElement;
+    expect(li.textContent).toContain("MANUAL");
+    expect(li.textContent).toContain("Recorded by Rita");
+    expect(li.textContent).toContain("Scored by hand · no replay");
+    expect(li.textContent).not.toContain("Casual");
+    expect(li.querySelector("a")).toBeNull();
+    expect((renderHistoryItem(manual, "r") as HTMLElement).textContent).toContain("Recorded by you");
+    expect(activityText({ kind: "manual_seat_claimed", other: { id: "x", name: "Ann" }, game_name: "Skyjo", payload: {} })).toBe("Ann added your Skyjo score sheet to their history.");
+  });
   it("serializes the filter form to the server query", () => {
     document.body.innerHTML = `<form><select name="game"><option value="pandemic" selected></option></select>
       <select name="vs"><option value="any" selected></option></select><input name="from" value="2026-02-01T00:00">
