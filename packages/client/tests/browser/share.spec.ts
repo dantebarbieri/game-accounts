@@ -297,5 +297,5 @@ test("the dialog says what each game reveals", async ({ page, context }) => {
   await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game and see every card, with your name but nobody else’s.");
   await page.keyboard.press("Escape");
   await row(page, "f7-1").getByRole("button").click();
-  await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game, with your name but nobody else’s. It also gives away the order of the deck.");
+  await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game, with your name but nobody else’s. It also shows which cards nobody drew.");
 });

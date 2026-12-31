@@ -24,7 +24,7 @@ export interface ShareDialogOptions {
 const HIDDEN: Record<string, string> = { pandemic: "card", sorry: "card", stratego: "piece" };
 const revealed = (game: string) => game === "flip7"
   // Every card is dealt face up, but the replay has the seed, and so the cards nobody drew.
-  ? "Anyone with the link can watch this whole game, with your name but nobody else’s. It also gives away the order of the deck."
+  ? "Anyone with the link can watch this whole game, with your name but nobody else’s. It also shows which cards nobody drew."
   : `Anyone with the link can watch this whole game and see every ${HIDDEN[game] ?? "hand"}, with your name but nobody else’s.`;
 const SIGNED_OUT = "You are not signed in anymore. Sign in again to share this game.";
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
