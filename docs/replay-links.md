@@ -77,7 +77,7 @@ the rest of the client.
 ## Deleted accounts
 
 Accounts needs no change. It keeps a permanent record of every deleted or suspended
-account, sends new ones to connected games at once (`Revoked` with `kind: account`),
+account, sends new ones to connected games at once (`Suspended`),
 and lists all of them in the snapshot that starts every connection. The crate stores
 that list with the game's data and checks it each time a link is opened.
 
@@ -103,9 +103,12 @@ stop too. They would work again if the suspension were lifted.
    saves, histories, logs and any text made from them.
 4. Add the routes, the two limits and, if the server sets CORS, `DELETE`.
 5. Test the raw text of the public answer: no account ID, other person's name, room
-   code or `local_ref` anywhere in it.
+   code or `local_ref` anywhere in it. Five Crowns has `examples/share-server.rs`, a game
+   server with in-memory accounts, so that browser tests can make real links.
 6. Web server: give `/shared/` the headers above. In nginx, `try_files /index.html =404`
    inside the location keeps them; falling through to `location /` loses them.
+   Build the `Link` header from a `map` on `$request_uri` that matches only a valid
+   token, never from `$uri`, which is decoded and could add headers of its own.
 7. Service worker: leave `/shared/` to the network. If an installed older version
    would answer it with "not found", replace that version as was done for party links.
 8. Page: ask `GET .../share` once the account is known and show "Share replay" only if
