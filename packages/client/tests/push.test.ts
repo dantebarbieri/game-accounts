@@ -6,7 +6,7 @@ function worker(open: any[] = []) {
   const handlers: Record<string, (event: any) => void> = {};
   const shown: any[] = [], opened: string[] = [];
   runInNewContext(script, {
-    URL,
+    URL, MessageChannel, setTimeout, location: { origin: "https://games.danteb.com" },
     self: {
       skipWaiting() {},
       addEventListener(type: string, handler: (event: any) => void) { handlers[type] = handler; },
@@ -21,7 +21,7 @@ describe("accounts push worker", () => {
     const { handlers, shown } = worker();
     handlers.push({ data: { json: () => ({ game: "stratego", match: "a-1", kind: "your_turn", url: "https://evil.test", opponent: "private-name" }) }, waitUntil() {} });
     expect(shown).toHaveLength(1);
-    expect(shown[0]).toMatchObject({ title: "Your turn", options: { data: { url: "https://stratego.danteb.com/?match=a-1" } } });
+    expect(shown[0]).toMatchObject({ title: "Your turn", options: { data: { game: "stratego" } } });
     expect(JSON.stringify(shown)).not.toContain("private-name");
     handlers.push({ data: { json: () => ({ game: "__proto__", match: "a", kind: "your_turn" }) }, waitUntil() {} });
     handlers.push({ data: { json: () => ({ game: "stratego", match: "../evil", kind: "your_turn" }) }, waitUntil() {} });
@@ -40,17 +40,64 @@ describe("accounts push worker", () => {
     await click(handlers);
     expect(opened).toEqual(["/"]);
     let focused = 0;
-    const second = worker([{ url: "https://accounts.danteb.com/settings" }, { url: "https://accounts.danteb.com/", focus() { focused++; } }]);
+    const second = worker([{ url: "https://games.danteb.com/accounts/settings" }, { url: "https://games.danteb.com/", focus() { focused++; } }]);
     await click(second.handlers);
     expect([focused, second.opened.length]).toEqual([1, 0]);
   });
-  it("does not navigate to untrusted origins, credentials or paths", () => {
-    const { handlers, opened } = worker();
-    for (const url of ["https://evil.test", "https://stratego.danteb.com.evil.test/", "https://stratego.danteb.com/evil", "https://user@stratego.danteb.com/"]) {
-      handlers.notificationclick({ notification: { close() {}, data: { url } }, waitUntil() {} });
+  const turn = (target: ReturnType<typeof worker>, extra: object) =>
+    target.handlers.push({ data: { json: () => ({ game: "stratego", match: "a-1", kind: "your_turn", ...extra }) }, waitUntil() {} });
+  const click = async (target: ReturnType<typeof worker>, data: unknown) => {
+    let done: Promise<unknown> = Promise.resolve();
+    target.handlers.notificationclick({ notification: { close() {}, data }, waitUntil(value: Promise<unknown>) { done = value; } });
+    await done;
+  };
+  /** A page created at `url` whose client says it now shows `showing`; without one it never answers. */
+  const page = (url: string, showing?: string) => {
+    const value = { focused: 0, url: `https://games.danteb.com${url}`, async focus() { value.focused++; },
+      postMessage(message: any, ports: MessagePort[]) { if (showing && message.type === "accounts:where") ports[0].postMessage(showing); } };
+    return value;
+  };
+  it("opens the game that is waiting", async () => {
+    const target = worker();
+    turn(target, { room: "AB-12cd" });
+    await click(target, target.shown[0].options.data);
+    expect(target.opened).toEqual(["/stratego/rooms/AB-12cd"]);
+  });
+  it("opens the games page when an older server sends no room, or the room is not usable", async () => {
+    for (const room of [undefined, null, "", 5, ["AB"], "../evil", "a/b", "AB?x", "AB#x", "%2e%2e", "AB CD", "AB\n", "é", "A".repeat(33)]) {
+      const target = worker();
+      turn(target, { room });
+      expect(target.shown, String(room)).toHaveLength(1);
+      await click(target, target.shown[0].options.data);
+      expect(target.opened, String(room)).toEqual(["/"]);
     }
-    expect(opened).toEqual([]);
-    handlers.notificationclick({ notification: { close() {}, data: { url: "https://stratego.danteb.com/?match=a" } }, waitUntil() {} });
-    expect(opened).toEqual(["https://stratego.danteb.com/?match=a"]);
+  });
+  it("never leaves a known game's path, whatever a notification holds", async () => {
+    for (const data of [undefined, null, {}, { url: "https://evil.test/stratego/" }, { url: "/stratego/?match=a" }, { game: "accounts", room: "admin" },
+      { game: "__proto__", room: "AB" }, { game: "/evil.test", room: "AB" }, { game: "stratego", room: "../../accounts/admin" }]) {
+      const target = worker();
+      await click(target, data);
+      expect(target.opened).toEqual(["/"]);
+    }
+  });
+  it("focuses an open page only when it is showing that room now", async () => {
+    const data = { game: "stratego", room: "AB" };
+    const elsewhere = page("/stratego/rooms/AB", "/stratego/"), other = page("/skyjo/rooms/AB", "/stratego/rooms/AB"), showing = page("/stratego/", "/stratego/rooms/AB");
+    const target = worker([elsewhere, other, showing]);
+    await click(target, data);
+    expect([elsewhere.focused, other.focused, showing.focused, target.opened.length]).toEqual([0, 0, 1, 0]);
+    for (const open of [[elsewhere], [page("/stratego/rooms/AB")], [page("/stratego/", "/stratego/rooms/ABC")]]) {
+      const target = worker(open);
+      await click(target, data);
+      expect(target.opened).toEqual(["/stratego/rooms/AB"]);
+      expect(open[0].focused).toBe(0);
+    }
+  });
+  it("opens the room if an open page refuses focus", async () => {
+    const stuck = page("/stratego/", "/stratego/rooms/AB");
+    stuck.focus = () => Promise.reject(new Error("no"));
+    const target = worker([stuck]);
+    await click(target, { game: "stratego", room: "AB" });
+    expect(target.opened).toEqual(["/stratego/rooms/AB"]);
   });
 });

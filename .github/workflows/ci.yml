@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose -f compose.dev.yml config --quiet
       - run: docker compose -f compose.dev.yml up -d --build
-      - run: timeout 120 sh -c 'until curl --fail http://localhost:58080/v1/ready; do sleep 2; done'
+      - run: timeout 120 sh -c 'until curl --fail http://localhost:58080/accounts/v1/ready; do sleep 2; done'
       - run: docker compose -f compose.dev.yml exec -T fake-pandemic python /smoke.py
       - if: always()
         run: docker compose -f compose.dev.yml logs --no-color && docker compose -f compose.dev.yml down -v

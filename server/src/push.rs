@@ -61,6 +61,9 @@ pub struct Payload {
     #[serde(rename = "match")]
     pub match_id: String,
     pub kind: PushKind,
+    /// Where the game is, at `/{game}/rooms/{room}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
 }
@@ -485,6 +488,7 @@ mod tests {
                 game: "stratego".into(),
                 match_id: "match-1".into(),
                 kind: PushKind::YourTurn,
+                room: None,
                 from: None,
             },
         )
@@ -522,10 +526,22 @@ mod tests {
                 game: "stratego".into(),
                 match_id: "m".into(),
                 kind: PushKind::TimeRunningOut,
+                room: None,
                 from: None,
             })
             .unwrap(),
             serde_json::json!({"game": "stratego", "match": "m", "kind": "time_running_out"})
+        );
+        assert_eq!(
+            serde_json::to_value(Payload {
+                game: "stratego".into(),
+                match_id: "m".into(),
+                kind: PushKind::YourTurn,
+                room: Some("AB-12".into()),
+                from: None,
+            })
+            .unwrap(),
+            serde_json::json!({"game": "stratego", "match": "m", "kind": "your_turn", "room": "AB-12"})
         );
     }
 
@@ -535,6 +551,7 @@ mod tests {
             game: "g".into(),
             match_id: "m".into(),
             kind: PushKind::YourTurn,
+            room: None,
             from: None,
         };
         for key in [
@@ -654,6 +671,7 @@ mod tests {
                 game: "g".into(),
                 match_id: "m".into(),
                 kind: PushKind::YourTurn,
+                room: None,
                 from: None,
             },
         )
@@ -667,6 +685,7 @@ mod tests {
             game: "g".into(),
             match_id: "m".into(),
             kind: PushKind::YourTurn,
+            room: None,
             from: None,
         };
         for answers in [

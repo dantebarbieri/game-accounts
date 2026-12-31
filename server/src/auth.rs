@@ -33,14 +33,14 @@ pub const REFRESH_COOKIE: &str = "__Host-acct_rt";
 pub const FLOW_COOKIE: &str = "__Host-acct_flow";
 pub const ACCESS_TTL: i64 = 600;
 pub const GRACE_SECONDS: i64 = 30;
-/// How old a refresh token gets before a caller without the shared lock replaces it.
-pub const UNLOCKED_ROTATE_SECONDS: i64 = 86400;
 
 #[derive(Clone)]
 pub struct AuthState {
     pub db: PgPool,
     pub public_origin: String,
-    pub games: HashMap<String, String>,
+    /// The passkey host. A passkey made for another host cannot be used here.
+    pub rp_id: String,
+    pub games: HashSet<String>,
     pub keys: Arc<SigningKeys>,
     pub rotate_key: Arc<[u8]>,
     pub oauth: HashMap<String, crate::oauth::ProviderConfig>,
@@ -81,7 +81,7 @@ impl AuthState {
     pub fn from_env(
         db: PgPool,
         public_origin: String,
-        games: HashMap<String, String>,
+        games: HashSet<String>,
     ) -> anyhow::Result<Self> {
         let pem = crate::config::secret("ACCOUNTS_SIGNING_KEY")?
             .ok_or_else(|| anyhow::anyhow!("ACCOUNTS_SIGNING_KEY_FILE is required"))?;
@@ -138,7 +138,7 @@ impl AuthState {
     pub fn new(
         db: PgPool,
         public_origin: String,
-        games: HashMap<String, String>,
+        games: HashSet<String>,
         current_kid: String,
         current_pem: Vec<u8>,
         next: Option<(String, Vec<u8>)>,
@@ -165,6 +165,7 @@ impl AuthState {
             .build()?;
         Ok(Self {
             db,
+            rp_id: rp_id.to_owned(),
             public_origin,
             games,
             keys: Arc::new(SigningKeys::from_pem(current_kid, &current_pem, next)?),
@@ -384,12 +385,9 @@ pub struct Account {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRequest {
-    pub embedder_origin: String,
+    /// The registry id of the game asking. Accounts pages leave it out.
+    pub game: Option<String>,
     pub scope: Scope,
-    /// The caller cannot take the lock shared by all games (embedded WebKit), so it
-    /// must leave the cookie alone unless the cookie is due for replacement.
-    #[serde(default)]
-    pub unlocked: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -410,6 +408,7 @@ pub fn router(state: AuthState) -> Router {
     Router::new()
         .route("/.well-known/jwks.json", get(jwks))
         .route("/v1/session/ensure", post(ensure))
+        .route("/v1/session/guest", post(guest))
         .route("/v1/session/refresh", post(refresh))
         .route("/v1/session/logout", post(logout))
         .route("/v1/session/revoke-all", post(revoke_all))
@@ -422,10 +421,11 @@ pub fn router(state: AuthState) -> Router {
         .merge(crate::oauth::router())
         .merge(crate::passkeys::router())
         .merge(crate::legacy::router())
+        .merge(crate::recovery::router())
         .with_state(state)
 }
 
-/// Class A never grants CORS and never uses same-site cookies as CSRF proof.
+/// Class A requires the site's own origin and never uses same-site cookies as CSRF proof.
 pub fn class_a(state: &AuthState, headers: &HeaderMap) -> ApiResult<()> {
     if headers.get_all(header::ORIGIN).iter().count() != 1
         || headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(&state.public_origin)
@@ -577,26 +577,15 @@ pub fn rotation(
     }
 }
 
-/// Whether an unlocked caller goes on using its token. Responses to two such callers
-/// can arrive out of order, and a restored old cookie looks like token theft, so they
-/// change the cookie as rarely as keeping the session alive allows.
-fn unlocked_keeps_token(action: &Rotation, created_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    *action == Rotation::Rotate
-        && now.signed_duration_since(created_at) < Duration::seconds(UNLOCKED_ROTATE_SECONDS)
-}
-
 pub fn audience<'a>(state: &'a AuthState, request: &SessionRequest) -> ApiResult<&'a str> {
-    if matches!(request.scope, Scope::Accounts) && request.embedder_origin == state.public_origin {
-        return Ok("accounts");
+    let game = match &request.game {
+        Some(id) => Some(state.games.get(id).ok_or_else(|| bad("unknown_game"))?),
+        None => None,
+    };
+    match request.scope {
+        Scope::Game => game.map(String::as_str).ok_or_else(|| bad("unknown_game")),
+        Scope::Accounts => Ok("accounts"),
     }
-    let game = state
-        .games
-        .get(&request.embedder_origin)
-        .ok_or_else(|| bad("unknown_embedder"))?;
-    Ok(match request.scope {
-        Scope::Game => game,
-        Scope::Accounts => "accounts",
-    })
 }
 
 pub async fn current_session(state: &AuthState, headers: &HeaderMap) -> ApiResult<(Uuid, Account)> {
@@ -834,9 +823,10 @@ async fn methods(
     })
     .collect::<Vec<_>>();
     let passkeys = sqlx::query(
-        "SELECT cred_id,label,created_at,last_used_at FROM passkeys WHERE account_id=$1 ORDER BY created_at",
+        "SELECT cred_id,label,created_at,last_used_at FROM passkeys WHERE account_id=$1 AND rp_id=$2 ORDER BY created_at",
     )
     .bind(account.id)
+    .bind(&state.rp_id)
     .fetch_all(&state.db)
     .await?
     .iter()
@@ -859,47 +849,65 @@ async fn methods(
     ))
 }
 
+/// The visitor has no account and stays that way until they choose one. An unusable
+/// cookie is left alone: clearing it could undo a sign-in finishing in another tab.
+fn signed_out() -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"account":null})),
+    )
+        .into_response()
+}
+
+/// The browser's live session, if it has one.
+async fn resume_session(
+    state: &AuthState,
+    headers: &HeaderMap,
+    body: &SessionRequest,
+) -> ApiResult<Option<Response>> {
+    match rotate_session(state, headers, body).await {
+        Ok(response) => Ok(Some(response)),
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Never creates an account, so opening a page cannot leave someone in a new guest.
 async fn ensure(
+    State(state): State<AuthState>,
+    headers: HeaderMap,
+    Json(body): Json<SessionRequest>,
+) -> ApiResult<Response> {
+    class_a(&state, &headers)?;
+    Ok(resume_session(&state, &headers, &body)
+        .await?
+        .unwrap_or_else(signed_out))
+}
+
+/// Only for a button that says it makes a guest.
+async fn guest(
     State(state): State<AuthState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<SessionRequest>,
 ) -> ApiResult<Response> {
     class_a(&state, &headers)?;
-    audience(&state, &body)?;
+    let aud = audience(&state, &body)?;
     let ip = client_ip(&state, peer, &headers)?;
-    if let Some(token) = cookie(&headers, REFRESH_COOKIE) {
-        let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM refresh_tokens r JOIN sessions s ON s.id=r.session_id
-             WHERE r.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now())",
-        )
-        .bind(hash(token))
-        .fetch_one(&state.db)
-        .await?;
-        if live {
-            return rotate_session(&state, &headers, &body).await;
-        }
+    if let Some(response) = resume_session(&state, &headers, &body).await? {
+        return Ok(response);
     }
     let mut tx = state.db.begin().await?;
     crate::keys::lock(&mut tx).await?;
     let account = create_limited_guest(&mut tx, &state, ip).await?;
     let (sid, token, age) =
         create_session(&mut tx, &account, &state.keys.current_kid, None).await?;
-    let response = session_response(
-        &state,
-        &mut tx,
-        sid,
-        account,
-        audience(&state, &body)?,
-        &token,
-        age,
-    )
-    .await?;
+    let response = session_response(&state, &mut tx, sid, account, aud, &token, age).await?;
     tx.commit().await?;
     Ok(response)
 }
 
-/// Count successful guest creation, including logout replacements, across replicas.
+/// Count successful guest creation across replicas.
 async fn create_limited_guest(
     tx: &mut Transaction<'_, Postgres>,
     state: &AuthState,
@@ -972,12 +980,10 @@ async fn rotate_session(
     {
         return Err(unauthorized());
     }
-    let row = sqlx::query(
-        "SELECT generation,rotated_at,created_at FROM refresh_tokens WHERE token_hash=$1",
-    )
-    .bind(&token_hash)
-    .fetch_one(&mut *tx)
-    .await?;
+    let row = sqlx::query("SELECT generation,rotated_at FROM refresh_tokens WHERE token_hash=$1")
+        .bind(&token_hash)
+        .fetch_one(&mut *tx)
+        .await?;
     let generation: i32 = row.get("generation");
     let next_generation = generation.checked_add(1).ok_or_else(internal)?;
     let next_row =
@@ -1010,9 +1016,7 @@ async fn rotate_session(
         session.get("family_id"),
         next_generation,
     );
-    let keep = body.unlocked && unlocked_keeps_token(&action, row.get("created_at"), Utc::now());
-    let set_cookie = !body.unlocked || (action == Rotation::Rotate && !keep);
-    if action == Rotation::Rotate && !keep {
+    if action == Rotation::Rotate {
         sqlx::query("UPDATE refresh_tokens SET rotated_at=now() WHERE token_hash=$1")
             .bind(token_hash)
             .execute(&mut *tx)
@@ -1029,46 +1033,24 @@ async fn rotate_session(
     let age = lifetime(&account.kind);
     sqlx::query("UPDATE sessions SET expires_at=now()+make_interval(secs=>$2),last_used_at=now(),signing_kid=$3 WHERE id=$1")
         .bind(sid).bind(age as f64).bind(&state.keys.current_kid).execute(&mut *tx).await?;
-    let mut response = session_response(state, &mut tx, sid, account, aud, &next, age).await?;
-    if !set_cookie {
-        response.headers_mut().remove(header::SET_COOKIE);
-    }
+    let response = session_response(state, &mut tx, sid, account, aud, &next, age).await?;
     tx.commit().await?;
     Ok(response)
 }
 
 async fn logout(
     State(state): State<AuthState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<SessionRequest>,
+    Json(_): Json<Value>,
 ) -> ApiResult<Response> {
     class_a(&state, &headers)?;
-    let aud = audience(&state, &body)?;
-    let ip = client_ip(&state, peer, &headers)?;
-    let (sid, _) = current_session(&state, &headers).await?;
     let mut tx = state.db.begin().await?;
-    crate::keys::lock(&mut tx).await?;
-    revoke(&mut tx, sid).await?;
-    let guest = match create_limited_guest(&mut tx, &state, ip).await {
-        Ok(guest) => guest,
-        Err(error) if error.0 == StatusCode::TOO_MANY_REQUESTS => {
-            // Exhausting the replacement-guest budget must not prevent logout.
-            tx.commit().await?;
-            let mut response = error.into_response();
-            response
-                .headers_mut()
-                .insert(header::SET_COOKIE, cookie_header(REFRESH_COOKIE, "", 0)?);
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return Ok(response);
-        }
-        Err(error) => return Err(error),
-    };
-    let (sid, token, age) = create_session(&mut tx, &guest, &state.keys.current_kid, None).await?;
-    let response = session_response(&state, &mut tx, sid, guest, aud, &token, age).await?;
+    crate::legacy::revoke_previous_session(&mut tx, &headers).await?;
     tx.commit().await?;
+    let mut response = signed_out();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, cookie_header(REFRESH_COOKIE, "", 0)?);
     Ok(response)
 }
 
@@ -1093,6 +1075,22 @@ async fn revoke_all(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How many ways the account can sign in on this host.
+pub async fn login_methods(
+    state: &AuthState,
+    tx: &mut Transaction<'_, Postgres>,
+    account: Uuid,
+) -> ApiResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM passkeys WHERE account_id=$1 AND rp_id=$2)
+        +(SELECT count(*) FROM oauth_identities WHERE account_id=$1)",
+    )
+    .bind(account)
+    .bind(&state.rp_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 async fn unlink(
     State(state): State<AuthState>,
     headers: HeaderMap,
@@ -1108,14 +1106,7 @@ async fn unlink(
         .execute(&mut *tx)
         .await?;
     lock_session(&mut tx, sid, account.id, true).await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM passkeys WHERE account_id=$1)
-        +(SELECT count(*) FROM oauth_identities WHERE account_id=$1)",
-    )
-    .bind(account.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if account.kind != "full" || count <= 1 {
+    if account.kind != "full" || login_methods(&state, &mut tx, account.id).await? <= 1 {
         return Err(conflict("last_login_method"));
     }
     let deleted = sqlx::query(
@@ -1153,8 +1144,8 @@ pub(crate) mod tests {
         let pem = key.to_pkcs8_pem(Default::default()).unwrap();
         let state = AuthState::new(
             pool,
-            "https://accounts.danteb.com".into(),
-            HashMap::from([("https://game.danteb.com".into(), "game".into())]),
+            "https://games.danteb.com".into(),
+            HashSet::from(["game".into(), "other".into()]),
             "current".into(),
             pem.as_bytes().to_vec(),
             None,
@@ -1352,7 +1343,7 @@ pub(crate) mod tests {
         );
         headers.insert(
             header::ORIGIN,
-            HeaderValue::from_static("https://game.danteb.com"),
+            HeaderValue::from_static("https://skyjo.danteb.com"),
         );
         headers.insert(
             header::CONTENT_TYPE,
@@ -1364,7 +1355,7 @@ pub(crate) mod tests {
         );
         headers.insert(
             header::ORIGIN,
-            HeaderValue::from_static("https://accounts.danteb.com"),
+            HeaderValue::from_static("https://games.danteb.com"),
         );
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
         assert_eq!(
@@ -1376,29 +1367,25 @@ pub(crate) mod tests {
             HeaderValue::from_static("application/json; charset=utf-8"),
         );
         assert!(class_a(&state, &headers).is_ok());
-        assert!(
-            audience(
-                &state,
-                &SessionRequest {
-                    embedder_origin: "https://evil.example".into(),
-                    scope: Scope::Accounts,
-                    unlocked: false,
-                }
-            )
-            .is_err()
-        );
-        assert_eq!(
-            audience(
-                &state,
-                &SessionRequest {
-                    embedder_origin: "https://game.danteb.com".into(),
-                    scope: Scope::Game,
-                    unlocked: false,
-                }
-            )
-            .unwrap(),
-            "game"
-        );
+        let request = |game: Option<&str>, scope| SessionRequest {
+            game: game.map(str::to_owned),
+            scope,
+        };
+        for (game, scope) in [
+            (None, Scope::Game),
+            (Some("evil"), Scope::Game),
+            (Some("evil"), Scope::Accounts),
+            (Some("accounts"), Scope::Game),
+        ] {
+            assert!(audience(&state, &request(game, scope)).is_err(), "{game:?}");
+        }
+        for (game, scope, expected) in [
+            (Some("game"), Scope::Game, "game"),
+            (Some("game"), Scope::Accounts, "accounts"),
+            (None, Scope::Accounts, "accounts"),
+        ] {
+            assert_eq!(audience(&state, &request(game, scope)).unwrap(), expected);
+        }
     }
 
     #[tokio::test]
@@ -1496,7 +1483,7 @@ pub(crate) mod tests {
         let mut request = axum::http::Request::builder()
             .method("POST")
             .uri(path)
-            .header(header::ORIGIN, "https://accounts.danteb.com")
+            .header(header::ORIGIN, "https://games.danteb.com")
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(forwarded) = forwarded {
             request = request.header("x-forwarded-for", forwarded);
@@ -1505,101 +1492,300 @@ pub(crate) mod tests {
             request = request.header(header::COOKIE, format!("{REFRESH_COOKIE}={token}"));
         }
         let mut request = request
-            .body(axum::body::Body::from(
-                r#"{"embedder_origin":"https://game.danteb.com","scope":"game"}"#,
-            ))
+            .body(axum::body::Body::from(r#"{"game":"game","scope":"game"}"#))
             .unwrap();
         request.extensions_mut().insert(ConnectInfo(peer));
         app.oneshot(request).await.unwrap()
     }
 
+    async fn body(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    async fn accounts(state: &AuthState) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM accounts")
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn only_the_guest_button_creates_an_account(pool: PgPool) {
+        let state = state(pool);
+        state.initialize_keys().await.unwrap();
+        let app = router(state.clone());
+        let peer = "203.0.113.10:1234".parse().unwrap();
+        let call = |path: &'static str, token| guest_request(app.clone(), path, peer, None, token);
+        let gone = random_token();
+        for token in [None, Some("not-a-token"), Some(gone.as_str())] {
+            for path in ["/v1/session/ensure", "/v1/session/logout"] {
+                let response = call(path, token).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(
+                    response.headers().contains_key(header::SET_COOKIE),
+                    path.ends_with("logout")
+                );
+                assert_eq!(body(response).await, json!({"account":null}));
+            }
+            assert_eq!(
+                call("/v1/session/refresh", token).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(accounts(&state).await, 0);
+
+        let created = call("/v1/session/guest", None).await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let first = response_token(&created);
+        let created = body(created).await;
+        assert_eq!(created["account"]["kind"], "guest");
+        // Pressing it again, or opening another page, keeps the same guest.
+        let again = call("/v1/session/guest", Some(&first)).await;
+        let second = response_token(&again);
+        assert_eq!(body(again).await["account"], created["account"]);
+        let resumed = call("/v1/session/ensure", Some(&second)).await;
+        let third = response_token(&resumed);
+        assert_eq!(body(resumed).await["account"], created["account"]);
+        assert_eq!(accounts(&state).await, 1);
+
+        // Signing out works with a cookie another tab has just replaced.
+        let response = call("/v1/session/logout", Some(&second)).await;
+        assert!(
+            response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        assert_eq!(body(response).await, json!({"account":null}));
+        for token in [&second, &third] {
+            let response = call("/v1/session/ensure", Some(token)).await;
+            assert_eq!(body(response).await, json!({"account":null}));
+        }
+        assert_eq!(accounts(&state).await, 1);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn session_changes_need_the_exact_origin_json_and_a_known_game(pool: PgPool) {
+        use tower::ServiceExt;
+        let state = state(pool);
+        state.initialize_keys().await.unwrap();
+        let valid = r#"{"game":"game","scope":"game"}"#;
+        let own = state.public_origin.as_str();
+        for path in ["ensure", "guest", "logout", "refresh"] {
+            for (origin, media, content, expected) in [
+                (None, "application/json", valid, StatusCode::FORBIDDEN),
+                (
+                    Some("null"),
+                    "application/json",
+                    valid,
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    Some("https://games.danteb.com.evil.example"),
+                    "application/json",
+                    valid,
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    Some("https://skyjo.danteb.com"),
+                    "application/json",
+                    valid,
+                    StatusCode::FORBIDDEN,
+                ),
+                (
+                    Some(own),
+                    "text/plain",
+                    valid,
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                ),
+                (
+                    Some(own),
+                    "application/json",
+                    r#"{"game":"unknown","scope":"game"}"#,
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    Some(own),
+                    "application/json",
+                    r#"{"embedder_origin":"https://games.danteb.com","scope":"game"}"#,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+            ] {
+                if path == "logout" && origin == Some(own) && media == "application/json" {
+                    continue;
+                }
+                let mut request = axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/session/{path}"))
+                    .header(header::CONTENT_TYPE, media)
+                    .extension(ConnectInfo(
+                        "203.0.113.1:1234".parse::<SocketAddr>().unwrap(),
+                    ));
+                if let Some(origin) = origin {
+                    request = request.header(header::ORIGIN, origin);
+                }
+                let response = router(state.clone())
+                    .oneshot(request.body(axum::body::Body::from(content)).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected, "{path} {origin:?} {content}");
+            }
+        }
+        assert_eq!(accounts(&state).await, 0);
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_game_token_is_only_good_for_that_game(pool: PgPool) {
+        let state = state(pool);
+        state.initialize_keys().await.unwrap();
+        let peer = "203.0.113.10:1234".parse().unwrap();
+        let response =
+            guest_request(router(state.clone()), "/v1/session/guest", peer, None, None).await;
+        let token = body(response).await["access_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let verify = |audience| state.keys.verify(&token, &state.public_origin, audience);
+        assert_eq!(verify("game").unwrap().aud, "game");
+        assert!(verify("other").is_err());
+        assert!(verify("accounts").is_err());
+        let headers = HeaderMap::from_iter([(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        )]);
+        assert!(verify_bearer(&state, &headers).await.is_err());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn last_method_counts_only_this_hosts_passkeys(pool: PgPool) {
+        use tower::ServiceExt;
+        let state = state(pool);
+        let mut tx = state.db.begin().await.unwrap();
+        let mut account = create_guest(&mut tx).await.unwrap();
+        sqlx::query("UPDATE accounts SET kind='full' WHERE id=$1")
+            .bind(account.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        account.kind = "full".into();
+        // The previous release leaves the host out.
+        sqlx::query("INSERT INTO passkeys(cred_id,account_id,passkey) VALUES('old',$1,'{}')")
+            .bind(account.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO passkeys(cred_id,account_id,passkey,rp_id) VALUES('new',$1,'{}',$2)",
+        )
+        .bind(account.id)
+        .bind(&state.rp_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let (sid, token, _) = create_session(&mut tx, &account, "current", Some("passkey"))
+            .await
+            .unwrap();
+        assert_eq!(login_methods(&state, &mut tx, account.id).await.unwrap(), 1);
+        tx.commit().await.unwrap();
+        let call = async |method: &str, path: String| {
+            router(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(header::ORIGIN, &state.public_origin)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::COOKIE, format!("{REFRESH_COOKIE}={token}"))
+                        .body(axum::body::Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        };
+        let path = |id: &str| format!("/v1/auth/passkeys/{}", URL_SAFE_NO_PAD.encode(id));
+        let listed = body(call("POST", "/v1/auth/methods/list".into()).await).await;
+        assert_eq!(listed["passkeys"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["passkeys"][0]["id"], URL_SAFE_NO_PAD.encode("new"));
+        let last = call("DELETE", path("new")).await;
+        assert_eq!(body(last).await["error"], "last_login_method");
+
+        sqlx::query(
+            "INSERT INTO oauth_identities(provider,subject,account_id) VALUES('github','1',$1)",
+        )
+        .bind(account.id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            call("DELETE", path("old")).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        sqlx::query("UPDATE sessions SET reauth_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(sid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        for target in [path("new"), "/v1/auth/methods/github/1".into()] {
+            let response = call("DELETE", target).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(body(response).await["error"], "reauth_required");
+        }
+        sqlx::query("UPDATE sessions SET reauth_at=now() WHERE id=$1")
+            .bind(sid)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            call("DELETE", path("new")).await.status(),
+            StatusCode::NO_CONTENT
+        );
+        let response = call("DELETE", "/v1/auth/methods/github/1".into()).await;
+        assert_eq!(body(response).await["error"], "last_login_method");
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE cred_id='old'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires DATABASE_URL and PostgreSQL database-creation privileges"]
-    async fn postgres_guest_cap_separates_proxy_clients_and_still_allows_logout(pool: PgPool) {
+    async fn postgres_guest_cap_separates_proxy_clients_and_never_blocks_logout(pool: PgPool) {
         let mut state = state(pool);
         state.trusted_proxies = parse_trusted_proxies("10.0.0.2").unwrap();
         state.initialize_keys().await.unwrap();
         let app = router(state.clone());
         let peer = "10.0.0.2:1234".parse().unwrap();
+        let call = |path: &'static str, forwarded, token| {
+            guest_request(app.clone(), path, peer, Some(forwarded), token)
+        };
         let mut token = None;
         for _ in 0..10 {
-            let response = guest_request(
-                app.clone(),
-                "/v1/session/ensure",
-                peer,
-                Some("198.51.100.10"),
-                None,
-            )
-            .await;
+            let response = call("/v1/session/guest", "198.51.100.10", None).await;
             assert_eq!(response.status(), StatusCode::OK);
             token.get_or_insert_with(|| response_token(&response));
         }
-        let response = guest_request(
-            app.clone(),
-            "/v1/session/ensure",
-            peer,
-            Some("203.0.113.99,198.51.100.10"),
-            None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        let other_client = guest_request(
-            app.clone(),
-            "/v1/session/ensure",
-            peer,
-            Some("198.51.100.20"),
-            None,
-        )
-        .await;
-        assert_eq!(other_client.status(), StatusCode::OK);
-        let existing = guest_request(
-            app.clone(),
-            "/v1/session/ensure",
-            peer,
-            Some("198.51.100.10"),
-            token.as_deref(),
-        )
-        .await;
+        for (forwarded, expected) in [
+            ("203.0.113.99,198.51.100.10", StatusCode::TOO_MANY_REQUESTS),
+            ("198.51.100.20", StatusCode::OK),
+            ("bad,198.51.100.20", StatusCode::BAD_REQUEST),
+        ] {
+            let response = call("/v1/session/guest", forwarded, None).await;
+            assert_eq!(response.status(), expected, "{forwarded}");
+        }
+        let existing = call("/v1/session/guest", "198.51.100.10", token.as_deref()).await;
         assert_eq!(existing.status(), StatusCode::OK);
         let token = response_token(&existing);
-        let logout = guest_request(
-            app.clone(),
-            "/v1/session/logout",
-            peer,
-            Some("198.51.100.10"),
-            Some(&token),
-        )
-        .await;
-        assert_eq!(logout.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(
-            logout.headers()[header::SET_COOKIE]
-                .to_str()
-                .unwrap()
-                .contains("Max-Age=0")
-        );
+        let logout = call("/v1/session/logout", "198.51.100.10", Some(&token)).await;
+        assert_eq!(logout.status(), StatusCode::OK);
         assert!(
             current_session(&state, &refresh_headers(&token))
                 .await
                 .is_err()
         );
-        let existing = guest_request(
-            app.clone(),
-            "/v1/session/ensure",
-            peer,
-            Some("198.51.100.10"),
-            Some(&token),
-        )
-        .await;
-        assert_eq!(existing.status(), StatusCode::TOO_MANY_REQUESTS);
-        let malformed = guest_request(
-            app,
-            "/v1/session/ensure",
-            peer,
-            Some("bad,198.51.100.20"),
-            None,
-        )
-        .await;
-        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -1614,7 +1800,7 @@ pub(crate) mod tests {
             let app = app.clone();
             jobs.spawn(async move {
                 let spoofed = format!("198.51.100.{index}");
-                guest_request(app, "/v1/session/ensure", peer, Some(&spoofed), None)
+                guest_request(app, "/v1/session/guest", peer, Some(&spoofed), None)
                     .await
                     .status()
             });
@@ -1643,9 +1829,8 @@ pub(crate) mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         let body = SessionRequest {
-            embedder_origin: "https://game.danteb.com".into(),
+            game: Some("game".into()),
             scope: Scope::Game,
-            unlocked: false,
         };
         let t1 = response_token(
             &rotate_session(&state, &refresh_headers(&t0), &body)
@@ -1710,9 +1895,8 @@ pub(crate) mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         let request = SessionRequest {
-            embedder_origin: "https://game.danteb.com".into(),
+            game: Some("game".into()),
             scope: Scope::Accounts,
-            unlocked: false,
         };
         let headers = refresh_headers(&token);
         let (a, b) = tokio::join!(
@@ -1727,96 +1911,5 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         assert_eq!(count, 2);
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    #[ignore = "requires DATABASE_URL and PostgreSQL database-creation privileges"]
-    async fn postgres_unlocked_refresh_leaves_a_recent_cookie_alone(pool: PgPool) {
-        let state = state(pool);
-        state.initialize_keys().await.unwrap();
-        let mut tx = state.db.begin().await.unwrap();
-        let account = create_guest(&mut tx).await.unwrap();
-        let (sid, t0, _) = create_session(&mut tx, &account, "current", None)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        let locked = SessionRequest {
-            embedder_origin: "https://game.danteb.com".into(),
-            scope: Scope::Game,
-            unlocked: false,
-        };
-        let unlocked = SessionRequest {
-            embedder_origin: "https://game.danteb.com".into(),
-            scope: Scope::Game,
-            unlocked: true,
-        };
-        let sets_cookie = |response: &Response| response.headers().contains_key(header::SET_COOKIE);
-
-        // Any number of games, in any order, for longer than the grace period.
-        for _ in 0..3 {
-            let response = rotate_session(&state, &refresh_headers(&t0), &unlocked)
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            assert!(!sets_cookie(&response));
-        }
-
-        // A page with the lock replaces it meanwhile: the old one works for the grace period.
-        let t1 = response_token(
-            &rotate_session(&state, &refresh_headers(&t0), &locked)
-                .await
-                .unwrap(),
-        );
-        assert_ne!(t0, t1);
-        let late = rotate_session(&state, &refresh_headers(&t0), &unlocked)
-            .await
-            .unwrap();
-        assert!(!sets_cookie(&late));
-
-        // An old one is replaced once, even by two games at the same moment.
-        sqlx::query(
-            "UPDATE refresh_tokens SET created_at=now()-interval '25 hours' WHERE token_hash=$1",
-        )
-        .bind(hash(&t1))
-        .execute(&state.db)
-        .await
-        .unwrap();
-        let headers = refresh_headers(&t1);
-        let (a, b) = tokio::join!(
-            rotate_session(&state, &headers, &unlocked),
-            rotate_session(&state, &headers, &unlocked)
-        );
-        let (a, b) = (a.unwrap(), b.unwrap());
-        assert_eq!(sets_cookie(&a) as u8 + sets_cookie(&b) as u8, 1);
-        let t2 = response_token(if sets_cookie(&a) { &a } else { &b });
-        assert_ne!(t1, t2);
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM refresh_tokens WHERE session_id=$1")
-                .bind(sid)
-                .fetch_one(&state.db)
-                .await
-                .unwrap();
-        assert_eq!(count, 3);
-
-        // A replaced one is still treated as stolen after the grace period.
-        sqlx::query(
-            "UPDATE refresh_tokens SET rotated_at=now()-interval '31 seconds' WHERE token_hash=$1",
-        )
-        .bind(hash(&t1))
-        .execute(&state.db)
-        .await
-        .unwrap();
-        assert_eq!(
-            rotate_session(&state, &refresh_headers(&t1), &unlocked)
-                .await
-                .unwrap_err()
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
-        assert!(
-            rotate_session(&state, &refresh_headers(&t2), &unlocked)
-                .await
-                .is_err()
-        );
     }
 }

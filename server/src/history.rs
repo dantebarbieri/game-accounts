@@ -247,7 +247,7 @@ pub async fn method_activity(
     method: &str,
 ) -> ApiResult<()> {
     let kind = match op {
-        "link" => "sign_in_method_added",
+        "link" | "recover" => "sign_in_method_added",
         "upgrade" => "account_saved",
         "claim" => "skyjo_claimed",
         _ => return Ok(()),

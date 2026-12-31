@@ -174,6 +174,7 @@ pub async fn delete_account(
     for query in [
         "DELETE FROM oauth_identities WHERE account_id=$1",
         "DELETE FROM passkeys WHERE account_id=$1",
+        "DELETE FROM recovery_links WHERE account_id=$1",
         "DELETE FROM sessions WHERE account_id=$1",
         "DELETE FROM push_subscriptions WHERE account_id=$1",
         "DELETE FROM friendships WHERE a=$1 OR b=$1",
@@ -281,6 +282,9 @@ pub async fn maintenance(state: &AppState) -> ApiResult<()> {
         .await?;
     sqlx::query("DELETE FROM sessions WHERE expires_at<now()-interval '30 days' OR revoked_at<now()-interval '30 days'").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM auth_flows WHERE expires_at<now()-interval '1 day'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM recovery_links WHERE expires_at<now()")
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM revocations WHERE until<now()")

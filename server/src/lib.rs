@@ -15,11 +15,21 @@ pub mod push;
 pub mod push_delivery;
 pub mod queue;
 pub mod rating_store;
+pub mod recovery;
 pub mod social;
 
 use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// Newer migrations are additive, so a rolled-back release must accept them.
+pub async fn migrate(db: &PgPool) -> anyhow::Result<()> {
+    sqlx::migrate!("./migrations")
+        .set_ignore_missing(true)
+        .run(db)
+        .await?;
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct AppState {

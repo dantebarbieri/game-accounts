@@ -20,8 +20,7 @@ pub fn create_event(r: &Request) -> Value {
         "join_deadline":r.join_deadline,"start":"on_join","time_control":{"realtime":{"turn_secs":60}}})
 }
 /// The portal's queue. Its matches meet at a party link (docs/party-links.md)
-/// instead of a reserved room, because a reserved seat needs the account and
-/// iPhones keep that from the game's page.
+/// instead of a reserved room, so friends can still join them.
 const PARTY_POOL: &str = "party";
 pub fn party_partition(game: &str) -> Option<Partition> {
     ["stratego", "skyjo", "fivecrowns", "flip7", "rage", "sorry"]
@@ -189,7 +188,7 @@ pub async fn current(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
                 .iter()
                 .find(|g| g.id == r.partition.game)
                 .ok_or_else(ApiError::not_found)?;
-            v["url"] = json!(crate::social::invite_url(&game.id, &game.origin, room_code));
+            v["url"] = json!(crate::social::invite_url(&game.id, &game.url, room_code));
             if matches!(r.state, RequestState::Started { .. }) {
                 v["state"] = json!("playing");
             }
@@ -277,15 +276,21 @@ pub async fn ack(
             }
             q.created(id, &game, &room, Utc::now())?;
             let r = &q.requests[&id];
-            let origin = &state
+            let url = &state
                 .config
                 .games
                 .iter()
                 .find(|g| g.id == game)
                 .ok_or_else(ApiError::not_found)?
-                .origin;
+                .url;
             for entry in &r.entries {
-                sqlx::query("INSERT INTO events(account_id,kind,payload) VALUES($1,'match_found',$2)").bind(entry.account).bind(json!({"request_id":id,"room_code":room,"url":format!("{origin}/rooms/{room}")})).execute(&state.db).await?;
+                sqlx::query(
+                    "INSERT INTO events(account_id,kind,payload) VALUES($1,'match_found',$2)",
+                )
+                .bind(entry.account)
+                .bind(json!({"request_id":id,"room_code":room,"url":format!("{url}/rooms/{room}")}))
+                .execute(&state.db)
+                .await?;
             }
         }
         "failed" => {

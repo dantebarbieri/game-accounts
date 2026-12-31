@@ -277,10 +277,10 @@ Browser behavior:
 
 ## Replay deep link (each game implements this)
 
-- Accounts links to `{game origin}/replay/{local_ref}` when
+- Accounts links to `{game url}/replay/{local_ref}` when
   `replay.available` is not `false`. Keep any existing `/replay?ref=` URL
   working.
-- The page fetches `GET {game origin}/api/replays/{local_ref}`:
+- The page fetches `GET {game url}/api/replays/{local_ref}`:
   - **Live game:** 404, as today; nothing hidden leaks.
   - **Any human seat had an `account_id` (full or guest):** the
     request needs `Authorization: Bearer <game token>`, from the shared client's

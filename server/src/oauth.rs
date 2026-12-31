@@ -95,8 +95,25 @@ fn endpoints(provider: &str) -> ApiResult<Endpoints> {
     }
 }
 
+/// Sign-in may only return to a path on this site: the portal, a known game, or an
+/// account page that offers to sign in. The path must already be in the form a browser
+/// would resolve it to, which rules out `//host`, backslashes and `..`.
 pub fn validate_return_to(state: &AuthState, return_to: &str) -> ApiResult<()> {
-    if return_to == state.public_origin || state.games.contains_key(return_to) {
+    let resolved = url::Url::parse(&state.public_origin)
+        .and_then(|origin| origin.join(return_to))
+        .ok()
+        .filter(|url| {
+            return_to.len() <= 2048
+                && url.fragment().is_none()
+                && url.as_str().strip_prefix(&state.public_origin) == Some(return_to)
+        });
+    let known = resolved.is_some_and(|url| {
+        matches!(url.path(), "/" | "/accounts/settings" | "/accounts/history")
+            || url.path()[1..]
+                .split_once('/')
+                .is_some_and(|(game, _)| state.games.contains(game))
+    });
+    if known {
         Ok(())
     } else {
         Err(auth::bad("invalid_return_to"))
@@ -131,6 +148,17 @@ pub async fn new_flow(
         }
         _ => return Err(auth::bad("invalid_operation")),
     };
+    insert_flow(state, op, session_id, account_id, provider, return_to).await
+}
+
+pub async fn insert_flow(
+    state: &AuthState,
+    op: &str,
+    session_id: Option<Uuid>,
+    account_id: Option<Uuid>,
+    provider: &str,
+    return_to: &str,
+) -> ApiResult<(Flow, String)> {
     let binding = auth::random_token();
     let flow = Flow {
         id: Uuid::new_v4(),
@@ -239,7 +267,7 @@ async fn start(
     let (flow, binding) =
         new_flow(&state, &headers, &body.op, &body.provider, &body.return_to).await?;
     let mut url = url::Url::parse(ep.authorize).map_err(|_| auth::internal())?;
-    let callback = format!("{}/oauth/callback/{}", state.public_origin, body.provider);
+    let callback = callback_url(&state, &body.provider);
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", &config.client_id)
@@ -260,6 +288,10 @@ async fn start(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+fn callback_url(state: &AuthState, provider: &str) -> String {
+    format!("{}/accounts/oauth/callback/{provider}", state.public_origin)
 }
 
 pub fn pkce_challenge(verifier: &str) -> String {
@@ -306,7 +338,7 @@ async fn callback(
     let flow = lock_flow(&mut tx, &headers, query.state, &provider).await?;
     check_flow_session(&state, &headers, &flow).await?;
     validate_return_to(&state, &flow.return_to)?;
-    let redirect_uri = format!("{}/oauth/callback/{provider}", state.public_origin);
+    let redirect_uri = callback_url(&state, &provider);
     let response = state
         .http
         .post(ep.token)
@@ -442,8 +474,11 @@ async fn dev_fake_start(
         .bind(json!({"subject":subject}))
         .execute(&state.db)
         .await?;
-    let mut url = url::Url::parse(&format!("{}/dev-fake/authorize", state.public_origin))
-        .map_err(|_| auth::internal())?;
+    let mut url = url::Url::parse(&format!(
+        "{}/accounts/dev-fake/authorize",
+        state.public_origin
+    ))
+    .map_err(|_| auth::internal())?;
     url.query_pairs_mut()
         .append_pair("state", &flow.id.to_string())
         .append_pair("code_challenge", &pkce_challenge(&flow.pkce_verifier))
@@ -487,8 +522,8 @@ async fn dev_fake_authorize(
         flow.id,
         0,
     );
-    let mut url = url::Url::parse(&format!("{}/oauth/callback/dev-fake", state.public_origin))
-        .map_err(|_| auth::internal())?;
+    let mut url =
+        url::Url::parse(&callback_url(&state, "dev-fake")).map_err(|_| auth::internal())?;
     url.query_pairs_mut()
         .append_pair("state", &flow.id.to_string())
         .append_pair("code", &code);
@@ -742,6 +777,54 @@ mod tests {
         claims.azp = Some("other".into());
         assert!(validate_google_claims(&claims, "ours", "nonce").is_err());
     }
+    #[tokio::test]
+    async fn return_to_stays_on_this_site_and_under_a_known_page() {
+        let state =
+            auth::tests::state(PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap());
+        for path in [
+            "/",
+            "/?friend=00000000-0000-4000-8000-000000000003",
+            "/game/",
+            "/game/rooms/ABC?watch=1",
+            "/game/%2F%2Fevil.example",
+            "/accounts/settings",
+            "/accounts/history?game=game",
+        ] {
+            assert!(validate_return_to(&state, path).is_ok(), "{path}");
+        }
+        for path in [
+            "",
+            "game/",
+            "?x",
+            "//evil.example",
+            "//evil.example/game/",
+            "///evil.example",
+            "/\\evil.example",
+            "\\\\evil.example",
+            "/\t/evil.example",
+            " /game/",
+            "/game/\n",
+            "https://evil.example/game/",
+            "https://games.danteb.com",
+            "https://games.danteb.com/game/",
+            "javascript:alert(1)",
+            "/game",
+            "/unknown/",
+            "/gamex/",
+            "/game/../accounts/admin",
+            "/game/%2e%2e/accounts/admin",
+            "/game/..//evil.example",
+            "/game/#token",
+            "/accounts/admin",
+            "/accounts/recover",
+            "/accounts/login",
+            "/accounts/v1/me/export",
+        ] {
+            assert!(validate_return_to(&state, path).is_err(), "{path}");
+        }
+        let long = format!("/game/{}", "a".repeat(2048));
+        assert!(validate_return_to(&state, &long).is_err());
+    }
     #[test]
     fn unknown_provider_never_accepts_arbitrary_endpoints() {
         assert!(endpoints("https://evil.example").is_err());
@@ -777,15 +860,9 @@ mod tests {
             .await
             .is_err()
         );
-        let (flow, binding) = new_flow(
-            &state,
-            &headers,
-            "upgrade",
-            "github",
-            "https://game.danteb.com",
-        )
-        .await
-        .unwrap();
+        let (flow, binding) = new_flow(&state, &headers, "upgrade", "github", "/game/")
+            .await
+            .unwrap();
         let mut wrong = headers.clone();
         wrong.insert(
             header::COOKIE,
@@ -831,15 +908,9 @@ mod tests {
             header::COOKIE,
             HeaderValue::from_str(&format!("{REFRESH_COOKIE}={refresh}")).unwrap(),
         );
-        let (flow, _) = new_flow(
-            &state,
-            &headers,
-            "upgrade",
-            "github",
-            "https://game.danteb.com",
-        )
-        .await
-        .unwrap();
+        let (flow, _) = new_flow(&state, &headers, "upgrade", "github", "/game/")
+            .await
+            .unwrap();
         let mut tx = state.db.begin().await.unwrap();
         let error = attach_identity(&mut tx, &flow, "github", "stable-subject")
             .await
@@ -880,7 +951,7 @@ mod tests {
             &FlowRequest {
                 op: "upgrade".into(),
                 provider: "dev-fake".into(),
-                return_to: "https://game.danteb.com".into(),
+                return_to: "/game/".into(),
                 dev_subject: Some("smoke-one".into()),
             },
         )
@@ -949,6 +1020,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[header::LOCATION], "/game/");
         let kind: String = sqlx::query_scalar("SELECT kind FROM accounts WHERE id=$1")
             .bind(guest.id)
             .fetch_one(&state.db)

@@ -3,6 +3,8 @@ import { AccountsError, accountErrorMessage, fetchJson } from "./errors.js";
 import { mountActivity, mountHistory } from "./history.js";
 import { enableAlerts } from "./alerts.js";
 import { mountPortal, renderGames } from "./portal.js";
+// The service serves everything but the portal under this path.
+const BASE = "/accounts";
 let token;
 let currentAccount;
 let profile;
@@ -15,25 +17,34 @@ const report = error => {
   tell(accountErrorMessage(error), "error");
   document.getElementById("claim-hint").hidden = error.code !== "name_reserved_skyjo";
 };
-const activePage = location.pathname === "/" ? "home" : location.pathname === "/settings" ? "settings" : location.pathname === "/claim/skyjo" ? "claim" : location.pathname === "/admin" ? "admin" : location.pathname === "/history" ? "history" : location.pathname.startsWith("/profiles/") ? "public-profile" : "login";
+const PAGES = { "/": "home", "/accounts/settings": "settings", "/accounts/claim/skyjo": "claim", "/accounts/admin": "admin", "/accounts/history": "history", "/accounts/recover": "recover" };
+const activePage = PAGES[location.pathname] ?? (location.pathname.startsWith("/accounts/profiles/") ? "public-profile" : "login");
 document.querySelectorAll("[data-page]").forEach(section => {
   section.hidden = section.dataset.page !== activePage;
 });
-document.title = { home: "Play", settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
+document.title = { home: "Play", settings: "Your account", claim: "Claim your Skyjo account", login: "Sign in", recover: "Get back into your account", history: "Game history", "public-profile": "Player profile", admin: "Accounts administration" }[activePage] + " · danteb games";
 document.querySelector(`.site-nav a[href="${location.pathname}"]`)?.setAttribute("aria-current", "page");
 document.querySelectorAll('select[name="flag"] option').forEach(option => {
   if (option.value) option.textContent = formatAccountSymbol(option.value);
 });
+/** One at a time in every tab and game, so a late answer cannot bring back an old session. */
 async function cookie(path, body = {}, method = "POST") {
   if (!navigator.locks) throw new AccountsError("locks_required");
-  const run = async () => {
-    return fetchJson(path, { method, credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
-  };
-  return path.startsWith("/v1/session/") ? navigator.locks.request("acct-session", run) : run();
+  return navigator.locks.request("acct-session", () =>
+    fetchJson(BASE + path, { method, credentials: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) }));
 }
+/** Finds out who is signed in, without creating an account. */
+async function session() {
+  if (!token || token.expires_at * 1000 < Date.now() + 30_000) {
+    const result = await cookie("/v1/session/ensure", { scope: "accounts" });
+    token = result.account ? result : undefined;
+  }
+  return token;
+}
+/** Signed-out visitors ask without a token, and the server decides what they may see. */
 async function bearer(path, body, method = "GET") {
-  if (!token || token.expires_at * 1000 < Date.now() + 30_000) token = await cookie("/v1/session/ensure", { scope: "accounts", embedder_origin: location.origin });
-  return fetchJson(path, { method, credentials: "omit", redirect: "error", headers: { Authorization: `Bearer ${token.access_token}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const current = await session();
+  return fetchJson(BASE + path, { method, credentials: "omit", redirect: "error", headers: { ...(current ? { Authorization: `Bearer ${current.access_token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 function action(selector, callback) {
   document.querySelectorAll(selector).forEach(button => button.addEventListener("click", async event => {
@@ -50,28 +61,37 @@ function credentialJSON(value) {
     response: { clientDataJSON: encode(response.clientDataJSON), ...(response.attestationObject ? { attestationObject: encode(response.attestationObject), transports: response.getTransports?.() ?? [] } : {}),
       ...(response.authenticatorData ? { authenticatorData: encode(response.authenticatorData), signature: encode(response.signature), userHandle: response.userHandle ? encode(response.userHandle) : null } : {}) } };
 }
+/** The page to go to after signing in. The server checks it again. */
 function returnTo() {
   const requested = new URLSearchParams(location.search).get("return_to");
-  return requested === location.origin || Object.hasOwn(configuration?.games ?? {}, requested) ? requested : location.origin;
+  try {
+    const url = new URL(requested, location.origin), [, game, ...rest] = url.pathname.split("/");
+    if (url.href === location.origin + requested && !url.hash &&
+        (["/", "/accounts/settings", "/accounts/history"].includes(url.pathname) || rest.length && isGame(game))) return requested;
+  } catch { /* fall back below */ }
+  return ["settings", "claim"].includes(activePage) ? "/accounts/settings" : "/";
 }
+const isGame = id => (configuration?.game_options ?? []).some(game => game.id === id);
 action("[data-provider]", async button => {
-  if (location.pathname === "/claim/skyjo" && !claimReady) throw new AccountsError("claim_first");
+  if (activePage === "claim" && !claimReady) throw new AccountsError("claim_first");
   await ready;
-  const op = activePage === "claim" ? "claim" : activePage === "settings" ? currentAccount?.kind === "guest" ? "upgrade" : "link" : new URLSearchParams(location.search).get("op") === "upgrade" && currentAccount?.kind === "guest" ? "upgrade" : "login";
+  const op = activePage === "login" && button.closest("#login-saved") ? "login" : attachOperation();
   const flow = await cookie("/v1/auth/flows", { op, provider: button.dataset.provider, return_to: returnTo() });
   const url = new URL(flow.url);
   if (url.protocol !== "https:" && !(location.hostname === "localhost" && url.hostname === "localhost")) throw new AccountsError("unsafe_redirect");
   location.assign(url.href);
 });
-async function passkey(register) {
+/** What saving a new sign-in method means for whoever is here now. */
+const attachOperation = () => activePage === "claim" ? "claim" : currentAccount?.kind === "guest" ? "upgrade" : currentAccount ? "link" : "signup";
+async function passkey(register, recovery) {
   await ready;
-  if (location.pathname === "/claim/skyjo" && !claimReady) throw new AccountsError("claim_first");
+  if (activePage === "claim" && !claimReady) throw new AccountsError("claim_first");
   if (!window.PublicKeyCredential) throw new AccountsError("passkey_unavailable");
   const kind = register ? "register" : "authenticate";
-  const op = register
-    ? activePage === "claim" ? "claim" : currentAccount?.kind === "guest" ? "upgrade" : currentAccount?.kind === "full" ? "link" : "signup"
-    : activePage === "settings" ? "reauth" : "login";
-  const start = await cookie(`/v1/auth/passkeys/${kind}/start`, { op, return_to: returnTo() });
+  const op = register ? attachOperation() : activePage === "settings" ? "reauth" : "login";
+  const start = recovery
+    ? await cookie("/v1/auth/recover/start", { token: recovery })
+    : await cookie(`/v1/auth/passkeys/${kind}/start`, { op, return_to: returnTo() });
   const options = start.publicKey ?? start.public_key ?? start.options?.publicKey ?? start.options;
   options.challenge = decode(options.challenge);
   if (register) {
@@ -86,20 +106,28 @@ async function passkey(register) {
   if (!credential) throw new AccountsError("passkey_canceled");
   await cookie(`/v1/auth/passkeys/${kind}/finish`, { id: start.id, credential: credentialJSON(credential), label: "Passkey" });
   token = undefined; invalidate();
-  await loadAccount();
-  if (activePage === "settings") await loadMethods();
-  if (activePage === "claim" || activePage === "login") {
-    location.assign(returnTo() !== location.origin ? returnTo() : activePage === "login" ? "/" : "/settings");
+  if (activePage !== "settings") {
+    // Going back should not return to a used link or a finished sign-in.
+    location.replace(recovery ? "/accounts/settings" : returnTo());
     return;
   }
+  await loadAccount();
+  await loadMethods();
   tell(register ? "Passkey saved. Your account is ready to use on your other devices." : "Identity verified. You can now update your sign-in methods.");
 }
-function invalidate() {
-  const channel = new BroadcastChannel("accounts-session-invalidated");
-  channel.postMessage({ type: "clear" }); channel.close();
-}
+// Other tabs must not go on showing the previous account.
+const sessions = new BroadcastChannel("accounts-session-invalidated");
+sessions.addEventListener("message", () => location.reload());
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+function invalidate() { sessions.postMessage({ type: "clear" }); }
 action("#passkey-login", () => passkey(false));
-action("#passkey-register", () => passkey(true));
+action("#recover", () => passkey(true, location.hash.slice(1)));
+action("[data-guest]", async () => {
+  await ready;
+  await cookie("/v1/session/guest", { scope: "accounts" });
+  invalidate();
+  if (activePage === "login") location.replace(returnTo()); else location.reload();
+});
 action('[data-passkey="authenticate"]', () => passkey(false));
 action('[data-passkey="register"]', () => passkey(true));
 async function loadMethods() {
@@ -183,9 +211,16 @@ document.getElementById("claim")?.addEventListener("submit", async event => {
     tell("Legacy account verified. Attach a new login method within 10 minutes. A method already used by another account cannot be moved.");
   } catch (error) { report(error); }
 });
-action("#logout", async () => { await cookie("/v1/session/logout", { scope: "accounts", embedder_origin: location.origin }); token = undefined; invalidate(); location.assign("/login"); });
-action("#logout-all", async () => { await cookie("/v1/auth/logout-all"); token = undefined; invalidate(); location.assign("/login"); });
-action("#delete-account", async () => { if (!confirm("Permanently delete your account and credentials? Ongoing games will run out their clocks.")) return; await bearer("/v1/me", {}, "DELETE"); token = undefined; tell("Account deleted."); });
+action("#logout", async () => { await cookie("/v1/session/logout"); invalidate(); location.assign("/accounts/login"); });
+action("#logout-all", async () => { await cookie("/v1/auth/logout-all"); invalidate(); location.assign("/accounts/login"); });
+action("#delete-account", async () => {
+  if (!confirm("Permanently delete your account and credentials? Ongoing games will run out their clocks.")) return;
+  await bearer("/v1/me", {}, "DELETE");
+  token = undefined; invalidate();
+  document.querySelector("main").prepend(status);
+  await loadAccount();
+  tell("Account deleted.");
+});
 action("#export", async () => {
   const data = await bearer("/v1/me/export");
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -214,13 +249,25 @@ action("#push-disable", async () => {
   tell("Alerts are off for this device.");
 });
 async function loadAccount() {
-  const account = await bearer("/v1/me");
-  currentAccount = account.account ?? account;
-  const guest = currentAccount.kind === "guest";
-  document.getElementById("passkey-register").hidden = !guest;
-  document.getElementById("login-identity").textContent = guest
-    ? `Playing as ${currentAccount.name}. Save this guest, or sign in to a previously saved account.`
-    : `You are signed in as ${currentAccount.name}. Signing in switches accounts.`;
+  if (await session()) {
+    const account = await bearer("/v1/me");
+    currentAccount = account.account ?? account;
+  } else currentAccount = null;
+  const guest = currentAccount?.kind === "guest", name = currentAccount?.name;
+  document.querySelectorAll("[data-signed-in]").forEach(section => { section.hidden = !currentAccount; });
+  document.querySelectorAll("[data-signed-out]").forEach(section => { section.hidden = !!currentAccount; });
+  if (!currentAccount && activePage !== "login") {
+    const link = document.getElementById("nav-account");
+    link.textContent = "Sign in"; link.href = "/accounts/login";
+  }
+  if (activePage === "login") showLogin(guest, name);
+  if (activePage === "recover" && currentAccount) {
+    document.getElementById("recover-guest").textContent = guest
+      ? `You are playing as the guest ${name} in this browser. This leaves that guest behind, and does not add it to your account.`
+      : `You are signed in as ${name} in this browser. This switches to the account above.`;
+    document.getElementById("recover-guest").hidden = false;
+  }
+  if (!currentAccount) return;
   if (activePage !== "settings") return;
   profile = currentAccount;
   document.getElementById("identity").textContent = profile.name;
@@ -230,7 +277,7 @@ async function loadAccount() {
   document.getElementById("saved-method-actions").hidden = guest;
   document.getElementById("reauth-help").hidden = guest;
   const link = document.getElementById("view-profile");
-  link.href = `/profiles/${encodeURIComponent(profile.id)}`; link.hidden = false;
+  link.href = `/accounts/profiles/${encodeURIComponent(profile.id)}`; link.hidden = false;
   document.querySelector('#profile [name="name"]').value = profile.name;
   const select = document.querySelector('#profile [name="flag"]');
   if (profile.flag && ![...select.options].some(option => option.value === profile.flag)) {
@@ -241,8 +288,37 @@ async function loadAccount() {
     ? "No sign-in method yet. Save your guest with a passkey above so you can return from any device."
     : "Use your device's fingerprint, face or PIN. Your biometric data never leaves your device.";
 }
+function showLogin(guest, name) {
+  const byId = id => document.getElementById(id), op = new URLSearchParams(location.search).get("op");
+  byId("login-upgrade").hidden = !guest;
+  byId("login-signup").hidden = byId("login-as-guest").hidden = !!currentAccount;
+  byId("login-guest").textContent = name ?? "";
+  byId("login-identity").hidden = !currentAccount;
+  byId("login-identity").textContent = guest
+    ? `You are playing as the guest ${name}. Signing in leaves that guest behind, and does not add it to your account.`
+    : `You are already signed in as ${name}. Signing in here switches to another account.`;
+  // Someone who chose to save or create an account sees that first.
+  const first = op === "upgrade" && guest ? byId("login-upgrade") : op === "signup" && !currentAccount ? byId("login-signup") : null;
+  if (!first) return;
+  byId("login-title").textContent = document.title = guest ? "Save your account" : "Create a new account";
+  first.parentElement.prepend(first);
+  for (const [card, chosen] of [[first, true], [byId("login-saved"), false]]) {
+    card.classList.toggle("accent", chosen);
+    card.querySelector("button").classList.toggle("primary", chosen);
+  }
+}
+async function loadRecovery() {
+  const title = document.getElementById("recover-title");
+  try {
+    const { name } = await cookie("/v1/auth/recover/check", { token: location.hash.slice(1) });
+    title.textContent = `This link is for ${name}`;
+    document.getElementById("recover-ready").hidden = false;
+  } catch (error) { title.textContent = "This link cannot be used"; placeStatus(title); throw error; }
+}
+// Pasting another link into the same tab only changes the fragment.
+if (activePage === "recover") window.addEventListener("hashchange", () => location.reload());
 async function loadPublicProfile() {
-  const id = location.pathname.split("/")[2];
+  const id = location.pathname.split("/")[3];
   const value = await bearer(`/v1/profiles/${encodeURIComponent(id)}`);
   document.getElementById("public-name").textContent = `${formatAccountSymbol(value.flag)} ${value.name}`;
   document.getElementById("public-kind").textContent = value.kind === "bot" ? "Calibrated bot · Fixed comparison ratings" : value.kind === "guest" ? "Guest player" : "Player";
@@ -256,7 +332,7 @@ async function loadPublicProfile() {
   if (!list.childElementCount) list.textContent = "No rated games yet. Play an eligible all-human match to get started.";
 }
 const ready = (async () => {
-  configuration = await fetchJson("/v1/config", { credentials: "omit", redirect: "error" });
+  configuration = await fetchJson(BASE + "/v1/config", { credentials: "omit", redirect: "error" });
   if (activePage === "home") renderGames(configuration.game_options ?? []);
   for (const button of document.querySelectorAll("[data-provider]")) {
     button.hidden = !(configuration.providers ?? []).includes(button.dataset.provider);
@@ -271,14 +347,16 @@ const ready = (async () => {
   document.getElementById("push-enable").disabled = !pushAvailable;
   if (!pushAvailable) document.getElementById("push-help").textContent = "Alerts are not available in this browser. On an iPhone, first add the games page to your Home Screen.";
   const returnLink = document.getElementById("return-game");
-  returnLink.hidden = returnTo() === location.origin; returnLink.href = returnTo(); returnLink.rel = "noreferrer";
+  returnLink.hidden = !isGame(returnTo().split("/")[1]); returnLink.href = returnTo();
   await loadAccount();
   if (activePage === "home") await mountPortal(bearer, currentAccount, configuration.game_options ?? [], configuration.vapid_public_key);
+  if (activePage === "recover") await loadRecovery();
+  if (activePage === "public-profile") await loadPublicProfile();
+  if (!currentAccount) return;
   if (activePage === "settings") {
     await loadMethods();
     await mountActivity(bearer);
   }
   if (activePage === "history") await mountHistory(bearer, currentAccount);
-  if (activePage === "public-profile") await loadPublicProfile();
 })();
 void ready.catch(report);

@@ -31,7 +31,7 @@ pub struct ReplayShare {
 /// Body of `GET`, `POST` and `DELETE /api/replays/{local_ref}/share`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareState {
-    /// Path on the game's own site, or null while this player is not sharing.
+    /// Path on the game's own server, without `/{game}`, or null while this player is not sharing.
     pub url: Option<String>,
 }
 

@@ -5,16 +5,45 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect},
     routing::{delete, get, post, put},
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 use uuid::Uuid;
 
+/// Everything the proxy sends here: the portal at the root, the rest under `/accounts`.
+pub fn public_app(state: AppState) -> Router {
+    let auth = crate::auth::router(state.auth.clone()).layer(
+        tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(20),
+        ),
+    );
+    Router::new()
+        .route("/", get(page))
+        .route("/sw.js", get(service_worker))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/accounts", get(account_home))
+        .route("/accounts/", get(account_home))
+        .nest(
+            "/accounts",
+            public_routes()
+                .with_state(state)
+                .merge(auth)
+                .nest_service("/static", ServeDir::new("server/static")),
+        )
+        // Without this, browsers guess a lifetime and mix old CSS with new HTML.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
+}
+/// Served under `/accounts`.
 pub fn public_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/config", get(client_config))
@@ -71,13 +100,12 @@ pub fn public_routes() -> Router<AppState> {
         .route("/admin/accounts/{id}", post(crate::admin::moderate))
         .route("/admin/matches/{id}/void", post(crate::admin::void_match))
         .route("/admin/stale", post(crate::admin::stale))
-        .route("/frame", get(frame))
-        .route("/popup", get(frame))
         .route("/login", get(page))
         .route("/settings", get(page))
         .route("/history", get(page))
         .route("/profiles/{id}", get(page))
         .route("/claim/skyjo", get(page))
+        .route("/recover", get(page))
         .route("/admin", get(page))
 }
 pub fn internal_routes() -> Router<AppState> {
@@ -135,12 +163,6 @@ async fn ready(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"ok":true})))
 }
 async fn client_config(State(state): State<AppState>) -> Json<Value> {
-    let games = state
-        .config
-        .games
-        .iter()
-        .map(|g| (g.origin.clone(), json!(g.id)))
-        .collect::<serde_json::Map<_, _>>();
     let providers = ["discord", "github", "google"]
         .into_iter()
         .filter(|provider| state.auth.oauth.contains_key(*provider))
@@ -149,10 +171,10 @@ async fn client_config(State(state): State<AppState>) -> Json<Value> {
         .config
         .games
         .iter()
-        .map(|game| json!({"id":game.id,"name":game.display_name,"origin":game.origin,"matchmaking":crate::matchmaking::party_partition(&game.id).is_some()}))
+        .map(|game| json!({"id":game.id,"name":game.display_name,"url":game.url,"matchmaking":crate::matchmaking::party_partition(&game.id).is_some()}))
         .collect::<Vec<_>>();
     Json(
-        json!({"games":games,"game_options":game_options,"providers":providers,"vapid_public_key":state.config.vapid_public_key}),
+        json!({"game_options":game_options,"providers":providers,"vapid_public_key":state.config.vapid_public_key}),
     )
 }
 async fn internal_health(
@@ -166,27 +188,29 @@ async fn jwks(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Js
     crate::matches::game(&state, &headers).await?;
     Ok(Json(crate::auth::live_jwks(&state.auth).await?))
 }
-async fn frame(State(state): State<AppState>) -> impl IntoResponse {
-    let ancestors = state
-        .config
-        .games
-        .iter()
-        .map(|g| g.origin.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let csp = format!(
-        "default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'self'; object-src 'none'"
-    );
+async fn page() -> impl IntoResponse {
     (
         [
-            ("content-security-policy", csp),
-            ("cache-control", "no-store".into()),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
         ],
-        Html(include_str!("../static/frame.html")),
+        Html(include_str!("../static/index.html")),
     )
 }
-async fn page() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
+async fn account_home() -> Redirect {
+    Redirect::to("/accounts/settings")
+}
+async fn service_worker() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript")],
+        include_str!("../static/sw.js"),
+    )
+}
+async fn manifest() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json")],
+        include_str!("../static/manifest.webmanifest"),
+    )
 }
 
 #[derive(Deserialize)]

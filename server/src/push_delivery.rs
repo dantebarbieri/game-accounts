@@ -19,6 +19,7 @@ async fn deliver_turn(
     };
     let rows=sqlx::query("SELECT s.id,s.endpoint,s.p256dh,s.auth FROM push_subscriptions s JOIN match_players p ON p.account_id=s.account_id JOIN match_turns t ON t.match_id=p.match_id WHERE p.match_id=$1 AND p.seat=ANY(t.to_move) AND $2=ANY(s.games)")
         .bind(match_id).bind(game).fetch_all(&state.db).await?;
+    let payload = turn_payload(&state.db, game, match_id, local).await?;
     for row in rows {
         let id: Uuid = row.get("id");
         let inserted=sqlx::query("INSERT INTO push_deliveries(subscription_id,match_id,turn_rev,kind) VALUES($1,$2,$3,'your_turn') ON CONFLICT DO NOTHING")
@@ -26,20 +27,27 @@ async fn deliver_turn(
         if !inserted {
             continue;
         }
-        send(
-            state,
-            key,
-            &row,
-            &crate::push::Payload {
-                game: game.into(),
-                match_id: local.to_string(),
-                kind: crate::push::PushKind::YourTurn,
-                from: None,
-            },
-        )
-        .await?;
+        send(state, key, &row, &payload).await?;
     }
     Ok(())
+}
+
+pub async fn turn_payload(
+    db: &sqlx::PgPool,
+    game: &str,
+    match_id: Uuid,
+    local: Uuid,
+) -> Result<crate::push::Payload, sqlx::Error> {
+    Ok(crate::push::Payload {
+        game: game.into(),
+        match_id: local.to_string(),
+        kind: crate::push::PushKind::YourTurn,
+        room: sqlx::query_scalar("SELECT room_code FROM matches WHERE id=$1")
+            .bind(match_id)
+            .fetch_optional(db)
+            .await?,
+        from: None,
+    })
 }
 
 /// Tell invited friends on the devices where they turned invite alerts on.
@@ -75,6 +83,7 @@ async fn deliver_invite(
                 game: game.into(),
                 match_id: invite.to_string(),
                 kind: crate::push::PushKind::Invite,
+                room: None,
                 from: Some(from.into()),
             },
         )

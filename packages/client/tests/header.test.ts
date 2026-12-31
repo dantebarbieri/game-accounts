@@ -20,8 +20,8 @@ function client(initial: Partial<AccountState> = {}) {
     loginUrl: vi.fn((op: string) => `https://accounts.example/login?op=${op}`),
     settingsUrl: vi.fn(() => "https://accounts.example/settings"),
     logout: vi.fn(() => Promise.resolve()),
-    openPopup: vi.fn((): Window | null => null),
-    start: vi.fn(),
+    continueAsGuest: vi.fn(() => Promise.resolve()),
+    start: vi.fn(() => Promise.resolve()),
     destroy: vi.fn()
   };
   return {
@@ -65,7 +65,21 @@ describe("account header", () => {
     expect(link(root, "Account settings").href).toBe("https://accounts.example/settings");
     expect(button(root, "Sign out").hidden).toBe(false);
     expect(accounts.mock.start).not.toHaveBeenCalled();
-    expect(accounts.mock.openPopup).not.toHaveBeenCalled();
+    expect(button(root, "Continue as guest").hidden).toBe(true);
+  });
+
+  it("offers sign-in, then a guest, to someone signed out", async () => {
+    const { root, accounts } = mount(client({ account: null }));
+    const visible = [...root.querySelectorAll<HTMLElement>("nav > *")].filter(element => !element.hidden);
+    expect(visible.map(element => element.textContent)).toEqual(["Sign in", "Continue as guest"]);
+    expect(root.querySelector(".kind")?.textContent).toBe("Not signed in");
+    expect(accounts.mock.continueAsGuest).not.toHaveBeenCalled();
+    accounts.mock.continueAsGuest.mockRejectedValueOnce(new Error("private diagnostic"));
+    const guest = button(root, "Continue as guest");
+    guest.click(); guest.click();
+    expect(accounts.mock.continueAsGuest).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(guest.disabled).toBe(false));
+    expect(root.querySelector("[role=status]")?.textContent).toBe("Could not continue as a guest. Please try again.");
   });
 
   it("reacts to saved profiles without replacing focused controls or interpreting profile HTML", () => {
@@ -86,7 +100,7 @@ describe("account header", () => {
   });
 
   it("unsubscribes on replacement and removal, reconnects once, and never destroys supplied clients", () => {
-    const first = client(), second = client({ account: null });
+    const first = client(), second = client({ status: "idle", account: null });
     const { element, root } = mount(first);
     expect(first.listeners.size).toBe(1);
     element.client = first.instance;
@@ -106,36 +120,33 @@ describe("account header", () => {
     expect(second.mock.destroy).not.toHaveBeenCalled();
   });
 
-  it("opens recovery only synchronously from an explicit unavailable-session click", () => {
-    const { root, accounts } = mount(client({ status: "unavailable", error: "private diagnostic" }));
-    const recovery = button(root, "Connect account");
-    expect(recovery.hidden).toBe(false);
-    expect(accounts.mock.openPopup).not.toHaveBeenCalled();
-    let handlingClick = true;
-    accounts.mock.openPopup.mockImplementation(() => {
-      expect(handlingClick).toBe(true);
-      return null;
-    });
-    recovery.click();
-    handlingClick = false;
-    expect(accounts.mock.openPopup).toHaveBeenCalledTimes(1);
-    expect(root.querySelector("[role=status]")?.textContent).toContain("Popup blocked");
-    expect(root.textContent).not.toContain("private diagnostic");
-    accounts.update({ status: "ready" });
-    expect(recovery.hidden).toBe(true);
-    recovery.click();
-    expect(accounts.mock.openPopup).toHaveBeenCalledTimes(1);
+  it("returns to the page being shown when a link is used, not when it was drawn", () => {
+    const { root, accounts } = mount();
+    let page = "/skyjo/";
+    accounts.mock.loginUrl.mockImplementation((op: string) => `https://accounts.example/login?op=${op}&return_to=${page}`);
+    const uses = ["pointerenter", "pointerdown", "focus", "contextmenu", "click"];
+    for (const [text, op] of [["Sign in", "login"], ["Save account", "upgrade"]]) {
+      const target = link(root, text);
+      target.addEventListener("click", event => event.preventDefault());
+      for (const use of uses) {
+        page = `/skyjo/rooms/${use}`;
+        target.dispatchEvent(new Event(use, { cancelable: true }));
+        expect(target.href, use).toBe(`https://accounts.example/login?op=${op}&return_to=${page}`);
+      }
+    }
   });
 
-  it("shows successful-popup guidance and catches popup failures without auto-retrying", () => {
-    const { root, accounts } = mount(client({ status: "unavailable" }));
-    accounts.mock.openPopup.mockReturnValue(window);
-    button(root, "Connect account").click();
-    expect(root.querySelector("[role=status]")?.textContent).toContain("Complete account connection");
-    accounts.mock.openPopup.mockImplementation(() => { throw new Error("private diagnostic"); });
-    button(root, "Connect account").click();
-    expect(root.querySelector("[role=status]")?.textContent).toContain("Could not open");
-    expect(accounts.mock.openPopup).toHaveBeenCalledTimes(2);
+  it("retries only from a click while accounts is unavailable", () => {
+    const { root, accounts } = mount(client({ status: "unavailable", account: null, error: "private diagnostic" }));
+    const retry = button(root, "Try again");
+    expect(retry.hidden).toBe(false);
+    expect(button(root, "Continue as guest").hidden).toBe(true);
+    expect(root.textContent).not.toContain("private diagnostic");
+    expect(accounts.mock.start).not.toHaveBeenCalled();
+    retry.click();
+    expect(accounts.mock.start).toHaveBeenCalledTimes(1);
+    accounts.update({ status: "ready" });
+    expect(retry.hidden).toBe(true);
   });
 
   it("disables duplicate sign out and reports a recoverable failure", async () => {
@@ -152,18 +163,15 @@ describe("account header", () => {
     expect(root.querySelector("[role=status]")?.textContent).toBe("Could not sign out. Please try again.");
   });
 
-  it("uses the supplied client's sign-out flow and renders the resulting guest", async () => {
+  it("shows nobody signed in after signing out", async () => {
     const accounts = client({ account: { id: "saved-1", name: "Saved player", kind: "full" } });
     const { root } = mount(accounts);
-    accounts.mock.logout.mockImplementation(async () => {
-      accounts.update({ account: { id: "guest-2", name: "New guest", kind: "guest" } });
-    });
+    accounts.mock.logout.mockImplementation(async () => accounts.update({ account: null }));
     button(root, "Sign out").click();
-    await vi.waitFor(() => expect(button(root, "Sign out").disabled).toBe(false));
+    await vi.waitFor(() => expect(link(root, "Sign in").hidden).toBe(false));
     expect(accounts.mock.logout).toHaveBeenCalledTimes(1);
-    expect(root.querySelector(".name")?.textContent).toBe("New guest");
-    expect(root.querySelector(".kind")?.textContent).toBe("Guest account");
-    expect(link(root, "Save account").hidden).toBe(false);
+    expect(root.textContent).not.toContain("Saved player");
+    expect(button(root, "Sign out").hidden).toBe(true);
   });
 
   it("does not apply an old client's pending sign-out result to a replacement", async () => {
@@ -185,7 +193,7 @@ describe("account header", () => {
     element.client = pending.instance;
     expect(root.querySelector("[role=status]")?.textContent).toBe("Connecting account…");
     expect(button(root, "Sign out").hidden).toBe(true);
-    expect(button(root, "Connect account").hidden).toBe(true);
+    expect(button(root, "Try again").hidden).toBe(true);
     pending.update({ status: "idle" });
     expect(root.querySelector("[role=status]")?.textContent).toBe("");
     expect(registerAccountHeader()).toBe(customElements.get("accounts-header"));

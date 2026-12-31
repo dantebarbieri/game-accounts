@@ -19,16 +19,17 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
     private accounts: AccountsClient | null = null;
     private unsubscribe?: () => void;
     private revision = 0;
-    private signingOut = false;
+    private busy?: "guest" | "logout";
     private feedback = "";
     private readonly avatar = this.node("span");
     private readonly nameLabel = this.node("span");
     private readonly kindLabel = this.node("span");
     private readonly signIn = this.node("a");
+    private readonly guest = this.node("button");
     private readonly save = this.node("a");
     private readonly settings = this.node("a");
     private readonly signOut = this.node("button");
-    private readonly recover = this.node("button");
+    private readonly retry = this.node("button");
     private readonly statusLabel = this.node("span");
 
     constructor() {
@@ -73,27 +74,22 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       this.save.textContent = "Save account";
       this.signIn.className = this.save.className = "primary";
       this.settings.textContent = "Account settings";
-      this.signOut.type = this.recover.type = "button";
+      // A page can change its address without changing the account, and these links return to it.
+      for (const link of [this.signIn, this.save]) {
+        for (const use of ["pointerenter", "pointerdown", "focus", "contextmenu", "click"]) link.addEventListener(use, () => this.updateLinks());
+      }
+      this.guest.type = this.signOut.type = this.retry.type = "button";
+      this.guest.textContent = "Continue as guest";
       this.signOut.textContent = "Sign out";
-      this.recover.textContent = "Connect account";
-      this.signOut.addEventListener("click", () => { void this.logout(); });
-      this.recover.addEventListener("click", () => {
-        // Keep window.open inside the explicit user gesture, before any async work.
-        if (!this.accounts || this.accounts.getState().status !== "unavailable") return;
-        try {
-          this.feedback = this.accounts.openPopup()
-            ? "Complete account connection in the popup."
-            : "Popup blocked. Allow popups or use Sign in to connect your account.";
-        } catch {
-          this.feedback = "Could not open account connection. Try Sign in instead.";
-        }
-        this.render();
-      });
+      this.retry.textContent = "Try again";
+      this.guest.addEventListener("click", () => { void this.run("guest", client => client.continueAsGuest(), "Could not continue as a guest. Please try again."); });
+      this.signOut.addEventListener("click", () => { void this.run("logout", client => client.logout(), "Could not sign out. Please try again."); });
+      this.retry.addEventListener("click", () => { void this.accounts?.start(); });
       this.statusLabel.className = "status";
       this.statusLabel.setAttribute("role", "status");
       this.statusLabel.setAttribute("aria-live", "polite");
       this.statusLabel.setAttribute("aria-atomic", "true");
-      actions.append(this.save, this.signIn, this.settings, this.signOut, this.recover);
+      actions.append(this.save, this.signIn, this.guest, this.settings, this.signOut, this.retry);
       section.append(this.avatar, identity, actions, this.statusLabel);
       root.append(style, section);
       this.render();
@@ -131,26 +127,36 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       this.unsubscribe?.();
       this.unsubscribe = undefined;
       this.revision++;
-      this.signingOut = false;
+      this.busy = undefined;
       this.feedback = "";
     }
 
-    private async logout() {
+    private async run(action: "guest" | "logout", operation: (client: AccountsClient) => Promise<void>, failure: string) {
       const client = this.accounts;
-      if (!client || this.signingOut) return;
+      if (!client || this.busy) return;
       const revision = this.revision;
-      this.signingOut = true;
+      this.busy = action;
       this.feedback = "";
       this.render();
       try {
-        await client.logout();
+        await operation(client);
       } catch {
-        if (revision === this.revision) this.feedback = "Could not sign out. Please try again.";
+        if (revision === this.revision) this.feedback = failure;
       } finally {
         if (revision === this.revision) {
-          this.signingOut = false;
+          this.busy = undefined;
           this.render();
         }
+      }
+    }
+
+    private updateLinks() {
+      if (this.accounts) {
+        this.signIn.href = this.accounts.loginUrl("login");
+        this.save.href = this.accounts.loginUrl("upgrade");
+        this.settings.href = this.accounts.settingsUrl();
+      } else {
+        for (const link of [this.signIn, this.save, this.settings]) link.removeAttribute("href");
       }
     }
 
@@ -164,23 +170,18 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       this.nameLabel.title = account?.name ?? "";
       this.kindLabel.textContent = account
         ? ({ guest: "Guest account", full: "Saved account", bot: "Bot account", legacy_unclaimed: "Unclaimed account" })[account.kind]
-        : "Not connected";
+        : state?.status === "ready" ? "Not signed in" : "Not connected";
       this.signIn.hidden = !this.accounts || (!!account && !canSave);
       this.save.hidden = !this.accounts || !canSave;
-      this.settings.hidden = !this.accounts;
+      this.guest.hidden = !!account || state?.status !== "ready";
+      this.settings.hidden = !account;
       this.signOut.hidden = !account;
-      this.signOut.disabled = this.signingOut;
-      this.signOut.textContent = this.signingOut ? "Signing out…" : "Sign out";
-      this.recover.hidden = state?.status !== "unavailable";
-      if (this.accounts) {
-        this.signIn.href = this.accounts.loginUrl("login");
-        this.save.href = this.accounts.loginUrl("upgrade");
-        this.settings.href = this.accounts.settingsUrl();
-      } else {
-        for (const link of [this.signIn, this.save, this.settings]) link.removeAttribute("href");
-      }
+      this.guest.disabled = this.signOut.disabled = !!this.busy;
+      this.signOut.textContent = this.busy === "logout" ? "Signing out…" : "Sign out";
+      this.retry.hidden = state?.status !== "unavailable";
+      this.updateLinks();
       this.statusLabel.textContent = this.feedback || (state?.status === "unavailable"
-        ? "Account connection unavailable. Connect using a popup or visit account settings."
+        ? "Accounts is unavailable right now. You can still play."
         : state?.status === "connecting" ? "Connecting account…" : "");
     }
   }

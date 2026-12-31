@@ -11,15 +11,21 @@ the check preserves narrowly listed external API names and legacy error-code
 aliases instead of breaking their contracts. Regenerate static browser helpers
 with `pnpm build` after editing their TypeScript sources.
 
+Accounts and every game share one address, `https://games.danteb.com`. The portal
+is at `/`, everything else here is under `/accounts`, and each game is at
+`/{game}/`. [`docs/single-origin.md`](docs/single-origin.md) is the contract.
+Service paths below, such as `/v1/ready`, start with `/accounts` on the public
+listener. Internal paths do not.
+
 ## Packages
 
 | Consumer | Package | Version |
 |---|---|---|
 | Rust game servers | `game-accounts` | `0.2.0` |
 | Game calibration CLIs | `game-ratings` | `0.1.0` |
-| Browser code | `@danteb/accounts-client` | `0.2.0` |
-| Svelte | `@danteb/accounts-svelte` | `0.1.0` |
-| React | `@danteb/accounts-react` | `0.1.0` |
+| Browser code | `@danteb/accounts-client` | `0.3.1` |
+| Svelte | `@danteb/accounts-svelte` | `0.2.1` |
+| React | `@danteb/accounts-react` | `0.2.0` |
 
 Pin dependencies to the **full merged commit SHA**, not a moving branch. For Cargo:
 
@@ -42,7 +48,7 @@ the public router never exposes an internal write endpoint.
 | Variable | Requirement |
 |---|---|
 | `DATABASE_URL` | Required Postgres connection string. Use a secret in production. |
-| `ACCOUNTS_PUBLIC_URL` | HTTPS accounts origin; default `https://accounts.danteb.com`. No path or trailing slash. |
+| `ACCOUNTS_PUBLIC_URL` | HTTPS origin shared with the games; default `https://games.danteb.com`. No path or trailing slash. It is the token issuer and the passkey host. |
 | `ACCOUNTS_PUBLIC_BIND` | Default `0.0.0.0:8080`. |
 | `ACCOUNTS_INTERNAL_BIND` | Required **specific private-interface IP** and port, such as `172.30.239.2:8081`. Wildcard binding is refused. |
 | `ACCOUNTS_GAMES_FILE` | Required path to the game configuration JSON below. |
@@ -65,29 +71,31 @@ Game configuration (credentials are random values of at least 256 bits):
   {
     "id": "pandemic",
     "display_name": "Pandemic",
-    "origin": "https://pandemic.danteb.com",
+    "url": "https://games.danteb.com/pandemic",
     "credential_file": "/run/secrets/pandemic_accounts_credential"
   },
   {
     "id": "stratego",
     "display_name": "Stratego",
-    "origin": "https://stratego.danteb.com",
+    "url": "https://games.danteb.com/stratego",
     "credential_file": "/run/secrets/stratego_accounts_credential"
   }
 ]
 ```
 
-Also configure `sorry`, `skyjo`, `fivecrowns`, `flip7` and `rage` with their actual
-public origins before enabling those games. A game missing here has no tile on the
+Also configure `sorry`, `skyjo`, `fivecrowns`, `flip7` and `rage` the same way
+before enabling those games. A game missing here has no tile on the
 games page, and a tile appears as soon as its game is listed, so add a new game when
 its site is up. Five Crowns rates its two rule sets apart:
-`fivecrowns:ffa` and `fivecrowns:janet-ffa`. Origins must be exact HTTPS origins; they determine frame audience
-and bearer-API CORS. Credentials are stored hashed in Postgres, and every internal
+`fivecrowns:ffa` and `fivecrowns:janet-ffa`. Each `url` must be
+`ACCOUNTS_PUBLIC_URL`, `/` and the game's ID, which is also its token audience. Credentials are stored hashed in Postgres, and every internal
 operation is scoped to the credential's game. Never expose port 8081 through the
 reverse proxy. Mount the service on a dedicated internal network at its configured
 IP, and connect only game backends to that network.
 
-The reverse proxy terminates HTTPS for the accounts origin, forwards to port 8080,
+The reverse proxy terminates HTTPS and forwards `/`, `/sw.js`, `/manifest.webmanifest`
+and `/accounts/...` to port 8080 with their paths unchanged. It must keep the
+`__Host-acct_*` cookies away from the game servers. It also
 disables response buffering/caching for SSE, and must preserve `Origin`. Set
 `ACCOUNTS_TRUSTED_PROXIES` to its exact IP and have it append the actual client IP
 to `X-Forwarded-For`. Untrusted peers cannot override their socket IP; malformed
@@ -106,11 +114,11 @@ requests rather than waiting for long-lived event connections.
 
 Register these exact production redirect/callback URLs with the providers:
 
-* Discord: `https://accounts.danteb.com/oauth/callback/discord`
-* GitHub: `https://accounts.danteb.com/oauth/callback/github`
-* Google: `https://accounts.danteb.com/oauth/callback/google`
+* Discord: `https://games.danteb.com/accounts/oauth/callback/discord`
+* GitHub: `https://games.danteb.com/accounts/oauth/callback/github`
+* Google: `https://games.danteb.com/accounts/oauth/callback/google`
 
-For another accounts origin, replace only the origin. A provider remains disabled
+For another address, replace only the origin. A provider remains disabled
 when either its client ID or client secret is unset. Provider identities use only
 the provider's stable subject: no email, name or picture is imported, and accounts
 are never automatically merged. Google ID tokens are signature/issuer/audience/
@@ -127,31 +135,32 @@ key remains available for 15 minutes. An emergency rotation removes the
 compromised key immediately and revokes every session it ever signed. Removed
 keys cannot be restored by restarting with stale environment variables.
 
-Passkeys use the accounts host as RP ID, the exact accounts HTTPS origin,
+Passkeys use the site's host as RP ID, its exact HTTPS origin,
 discoverable credentials and required user verification. Ceremonies run on the
-accounts pages, not game origins. Refresh cookies are host-only, Secure,
-HttpOnly and SameSite=Lax. All cookie JSON endpoints require the exact accounts
-Origin and JSON content type.
+accounts pages. A passkey works only on the host that created it, so
+`passkeys.rp_id` records that host and other hosts' passkeys are ignored. Refresh cookies are host-only, Secure,
+HttpOnly and SameSite=Lax. All cookie JSON endpoints require the site's exact
+Origin and JSON content type, and nothing sends CORS headers.
 
 ### Browser setup
 
-Use the framework-neutral client with the accounts origin. Its hidden frame
-serializes cookie operations with accounts-origin Web Locks and validates both
-message origin and source. Chromium and Firefox share the frame coordinator across
-game origins. WebKit's partitioned iframe locks are **not assumed shared**: its
-frames send `unlocked: true`, and the server then issues access tokens without
-replacing a refresh cookie younger than a day. Browsers blocking cookies or
-frames use a first-party popup opened by a user gesture. Do not remove
-that fallback or replace exact `postMessage` target origins with `"*"`.
+Use the framework-neutral client with the game's ID. It calls the service directly
+and takes one Web Lock, shared by every tab and game, around each cookie change.
+
+Opening a page never creates an account. `POST /v1/session/ensure` answers
+`{"account":null}` to someone signed out, and only `POST /v1/session/guest`, behind
+a button that says so, makes a guest. Signing out leaves the visitor signed out.
 
 Web Push opt-in happens on the accounts page: invite alerts from the games page,
 turn reminders per game in settings. iPhones allow it only from a Home Screen
-icon, which has its own cookies, so the page explains saving and signing in. The accounts-origin service worker
+icon, which has its own cookies, so the page explains saving and signing in. The service worker at `/sw.js`
 handles all games. Endpoint validation is repeated at subscribe and send, with a
 fixed push-host allowlist, public-address filtering, pinned DNS resolution, no
 proxies or redirects, a 10-second timeout, and bounded responses. Payloads contain
-only game, match and notification kind, plus the sender's name for an invite, encrypted with RFC 8291 and signed with
-VAPID. HTTP 404/410 (after its first ten minutes) and five consecutive failures remove
+only game, match and notification kind, plus the room code for a turn or the
+sender's name for an invite, encrypted with RFC 8291 and signed with VAPID. A turn
+alert opens `/{game}/rooms/{room_code}`, or `/` if the room code is missing or not
+letters, digits, `-` and `_`. HTTP 404/410 (after its first ten minutes) and five consecutive failures remove
 the subscription.
 
 Account pages adapt to light/dark mode and mobile screens. Guests save their
@@ -165,11 +174,9 @@ legacy-reserved names point to the Skyjo claim page without merging accounts.
 Games can put the framework-neutral `<accounts-header>` at the top of their
 page and assign their shared `AccountsClient` to its `client` property. It shows
 the identity, guest/saved status, save/sign-in, settings and sign-out controls,
-plus explicit first-party recovery. See `packages/client/README.md` for the
-registration, framework integration and lifecycle contract. Fallback windows
-hand off both token audiences and close automatically; they never open without
-a user gesture. In fallback-only browsers, expiry requires another Connect
-account click rather than an unsafe silent iframe refresh.
+and for signed-out visitors "Sign in" and "Continue as guest". See
+`packages/client/README.md` for the registration, framework integration and
+lifecycle contract.
 
 ## Game-server integration
 
@@ -240,6 +247,7 @@ Run these inside the accounts container with its environment and secrets:
 
 ```sh
 accounts-admin grant-owner <account-uuid>
+accounts-admin recovery-link <account-uuid>
 accounts-admin bots sync --manifest bots.json
 accounts-admin calibration import calibration.json
 accounts-admin recompute stratego:1v1
@@ -251,6 +259,11 @@ accounts-admin games accepting-new sorry on
 accounts-admin rotate-keys <next-kid>
 accounts-admin rotate-keys <next-kid> --compromised <compromised-kid>
 ```
+
+`recovery-link` prints a link that lets a saved account add a passkey, for someone
+who has lost theirs. Send it privately: whoever opens it first gets the account. It
+works once, for 7 days, and replaces the account's previous link. Using it signs
+the account out everywhere else and is recorded in the audit log.
 
 After deploying the bot-casual policy, run `accounts-admin void-bot-matches` once
 against the accounts database. It atomically voids historical rating-bearing
@@ -346,12 +359,12 @@ completed import, Skyjo should insert these immutable pairs into
 transactional seat/stat/role backfill. Restart the scan from the beginning after
 any additional import; UUID cursors are not a change feed.
 
-Users visit `https://accounts.danteb.com/claim/skyjo` and:
+Users visit `https://games.danteb.com/accounts/claim/skyjo` and:
 
 1. POST exact old username/password and optional replacement `name` to
-   `/v1/auth/claim/skyjo`, with optional `return_to` set to an exact configured
-   game origin or the accounts origin. This is a cookie/class-A JSON endpoint:
-   exact accounts `Origin`, JSON content type, no CORS.
+   `/v1/auth/claim/skyjo`, with an optional `return_to` path on this site
+   (default `/`). This is a cookie/class-A JSON endpoint:
+   exact site `Origin`, JSON content type, no CORS.
 2. The password proof sets a Secure, HttpOnly, host-only browser-flow cookie,
    valid for 10 minutes. It grants no session or API access. Exchange it once
    using `op:"claim"` at `/v1/auth/flows` (OAuth) or
@@ -394,11 +407,11 @@ docker compose -f compose.dev.yml down -v
 The isolated dev stack has Postgres, the accounts service and two fake game
 backends. Public HTTP is localhost:58080; Postgres is localhost:55440. Dev HTTPS
 origins are used in Origin/cookie contracts; the smoke explicitly replays Secure
-cookies over its private local transport. It exercises guest -> fake OAuth
+cookies over its private local transport. It exercises signed out -> guest -> fake OAuth
 upgrade -> ready check -> acknowledged open -> result -> public rating, plus
 idempotency and cross-game access isolation. Never enable `dev-fake` in a
 production build; it additionally requires `ACCOUNTS_DEV_FAKE=true` and a localhost
-accounts origin.
+address.
 
 CI runs formatting, strict Clippy, Rust unit/property/golden tests, real Postgres
 integration tests, SQLite forced-process-kill recovery, the three-engine headless

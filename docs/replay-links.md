@@ -25,6 +25,10 @@ is the reference implementation.
 
 ## Endpoints on the game's server
 
+These are the paths the game's server sees. In the browser they start with `/{game}`
+([`single-origin.md`](single-origin.md)), so a link that people send is
+`https://games.danteb.com/{game}/shared/{token}`.
+
 | | Who | Answer |
 |---|---|---|
 | `GET /api/replays/{local_ref}/share` | a participant | `{"url": "/shared/<token>"}`, or `{"url": null}` while not sharing |
@@ -37,7 +41,7 @@ is the reference implementation.
   404 as for a game that does not exist: no token or a bad one, another account, a
   live game, or a game nobody had an account in. `GET` also answers 404 if this
   server cannot make a public copy of the game, so a button that `GET` allows works.
-- `url` is a path on the game's own site.
+- `url` is a path on the game's own server. `replayLink` adds the address and `/{game}`.
 - `GET /api/shared/{token}` answers 404 for every token that does not work, whatever
   the reason, and 422 if the link is good but this version of the server cannot read
   the stored game.
@@ -47,8 +51,8 @@ is the reference implementation.
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
   `X-Robots-Tag: noindex, nofollow, noarchive` and `X-Content-Type-Options: nosniff`.
   The page also has the robots and referrer `<meta>` tags, and the service worker
-  neither answers nor stores `/shared/`.
-- The page is sent with `Link: </api/shared/{token}>; rel="alternate";
+  neither answers nor stores `/{game}/shared/` and `/{game}/api/shared/`.
+- The page is sent with `Link: </{game}/api/shared/{token}>; rel="alternate";
   type="application/json"`, so a program that is given the page finds the data.
 
 The public copy is each game's own JSON, close to its replay bundle. `shared_by` is the
@@ -88,7 +92,9 @@ that list with the game's data and checks it each time a link is opened.
 - **No list was ever received:** no link opens.
 
 The wire format does not tell deletion from suspension, so a suspended player's links
-stop too. They would work again if the suspension were lifted.
+stop too. They would work again if the suspension were lifted. Suspending or deleting an
+account also ends its sessions, so its browsers become signed out on every page and it
+cannot make new links. A recovery link does not work for it either.
 
 ## Adding it to a game
 
@@ -101,15 +107,16 @@ stop too. They would work again if the suspension were lifted.
    compile until someone decides about it. Take the seats from the game's record, not
    from the browser. Replace names **everywhere** they are stored: seats, embedded
    saves, histories, logs and any text made from them.
-4. Add the routes, the two limits and, if the server sets CORS, `DELETE`.
+4. Add the routes and the two limits. Everything is on one address, so no CORS is needed.
 5. Test the raw text of the public answer: no account ID, other person's name, room
    code or `local_ref` anywhere in it. Five Crowns has `examples/share-server.rs`, a game
    server with in-memory accounts, so that browser tests can make real links.
 6. Web server: give `/shared/` the headers above. In nginx, `try_files /index.html =404`
    inside the location keeps them; falling through to `location /` loses them.
    Build the `Link` header from a `map` on `$request_uri` that matches only a valid
-   token, never from `$uri`, which is decoded and could add headers of its own.
-7. Service worker: leave `/shared/` to the network. If an installed older version
+   token, never from `$uri`, which is decoded and could add headers of its own. Write
+   `/{game}` into it yourself, because the proxy has already removed it from the request.
+7. Service worker: leave `/{game}/shared/` and `/{game}/api/` to the network. If an installed older version
    would answer it with "not found", replace that version as was done for party links.
 8. Page: ask `GET .../share` once the account is known and show "Share replay" only if
    the answer is not `undefined`, on the finished online game and on

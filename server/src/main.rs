@@ -1,11 +1,8 @@
 use accounts_server::{AppState, auth, config::Config, http, queue::Matchmaker};
-use axum::http::{HeaderValue, Method, header};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
-use tower_http::{
-    cors::CorsLayer, services::ServeDir, set_header::SetResponseHeaderLayer, trace::TraceLayer,
-};
+use tower_http::trace::TraceLayer;
 
 fn request_span(request: &axum::http::Request<axum::body::Body>) -> tracing::Span {
     tracing::info_span!("http_request",method=%request.method(),path=request.uri().path())
@@ -27,24 +24,21 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(12)
         .connect(&config.database_url)
         .await?;
-    sqlx::migrate!("./migrations").run(&db).await?;
+    accounts_server::migrate(&db).await?;
     accounts_server::legacy::purge(&db)
         .await
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
     for game in &config.games {
         let credential = std::fs::read_to_string(&game.credential_file)?;
         anyhow::ensure!(credential.trim().len() >= 32, "game credential too short");
+        // The column is named for the time when every game had its own host.
         sqlx::query("INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,origin=excluded.origin,credential_hash=excluded.credential_hash")
-            .bind(&game.id).bind(&game.display_name).bind(&game.origin).bind(Sha256::digest(credential.trim().as_bytes()).to_vec()).execute(&db).await?;
+            .bind(&game.id).bind(&game.display_name).bind(&game.url).bind(Sha256::digest(credential.trim().as_bytes()).to_vec()).execute(&db).await?;
     }
     let auth = auth::AuthState::from_env(
         db.clone(),
         config.public_origin.clone(),
-        config
-            .games
-            .iter()
-            .map(|g| (g.origin.clone(), g.id.clone()))
-            .collect(),
+        config.games.iter().map(|g| g.id.clone()).collect(),
     )?;
     auth.initialize_keys()
         .await
@@ -58,42 +52,7 @@ async fn main() -> anyhow::Result<()> {
         queue: Arc::new(Mutex::new(Matchmaker::default())),
         shutdown: shutdown_rx.clone(),
     };
-    let origins = config
-        .games
-        .iter()
-        .map(|g| g.origin.parse::<HeaderValue>())
-        .collect::<Result<Vec<_>, _>>()?;
-    let cors = CorsLayer::new()
-        .allow_origin(origins)
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-        ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::HeaderName::from_static("last-event-id"),
-        ]);
-    // Cookie routes perform their own exact accounts-origin checks and are outside CORS.
-    let public = http::public_routes()
-        .layer(cors)
-        .with_state(state.clone())
-        .merge(auth::router(state.auth.clone()).layer(
-            tower_http::timeout::TimeoutLayer::with_status_code(
-                axum::http::StatusCode::REQUEST_TIMEOUT,
-                Duration::from_secs(20),
-            ),
-        ))
-        .nest_service("/static", ServeDir::new("server/static"))
-        .fallback_service(ServeDir::new("server/static"))
-        // Without this, browsers guess a lifetime and mix old CSS with new HTML.
-        .layer(SetResponseHeaderLayer::if_not_present(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache"),
-        ))
+    let public = http::public_app(state.clone())
         .layer(TraceLayer::new_for_http().make_span_with(request_span));
     let internal = http::internal_routes()
         .with_state(state.clone())

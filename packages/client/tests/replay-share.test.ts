@@ -12,28 +12,28 @@ afterEach(() => vi.unstubAllGlobals());
 describe("replay links", () => {
   it("sends the game token and makes the link absolute", async () => {
     const fetch = respond(() => Response.json({ url: "/shared/abc" }));
-    expect(await replayLink("a/b", "secret", "POST")).toBe(`${window.location.origin}/shared/abc`);
+    expect(await replayLink({ game: "skyjo", localRef: "a/b", token: "secret", method: "POST" })).toBe(`${window.location.origin}/skyjo/shared/abc`);
     const [url, init] = fetch.mock.calls[0];
-    expect(url).toBe("/api/replays/a%2Fb/share");
+    expect(url).toBe("/skyjo/api/replays/a%2Fb/share");
     expect(init).toMatchObject({ method: "POST", headers: { Authorization: "Bearer secret" } });
   });
   it("tells not sharing from not being able to", async () => {
     respond(() => Response.json({ url: null }));
-    expect(await replayLink("x", "t")).toBeNull();
+    expect(await replayLink({ game: "skyjo", localRef: "x", token: "t" })).toBeNull();
     respond(() => new Response("Replay not found", { status: 404 }));
-    expect(await replayLink("x", "t")).toBeUndefined();
+    expect(await replayLink({ game: "skyjo", localRef: "x", token: "t" })).toBeUndefined();
   });
   it("explains failures in plain words", async () => {
     respond(() => new Response("<h1>Bad gateway</h1>", { status: 502 }));
-    await expect(replayLink("x", "t")).rejects.toThrow("Sharing did not work.");
+    await expect(replayLink({ game: "skyjo", localRef: "x", token: "t" })).rejects.toThrow("Sharing did not work.");
     respond(() => new Response("", { status: 429 }));
-    await expect(replayLink("x", "t")).rejects.toThrow("wait a few minutes");
+    await expect(replayLink({ game: "skyjo", localRef: "x", token: "t" })).rejects.toThrow("wait a few minutes");
     respond(() => Promise.reject(new TypeError("Load failed")));
-    await expect(replayLink("x", "t")).rejects.toThrow("cannot be reached");
+    await expect(replayLink({ game: "skyjo", localRef: "x", token: "t" })).rejects.toThrow("cannot be reached");
   });
   it("selects the link when the clipboard is refused", async () => {
     const field = document.createElement("input");
-    field.value = "https://game.test/shared/abc";
+    field.value = "https://game.test/skyjo/shared/abc";
     document.body.append(field);
     vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.reject(new Error("no")) } });
     expect(await copyLink(field.value, field)).toBe(false);

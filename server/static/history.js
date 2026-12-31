@@ -1,4 +1,4 @@
-// Activity feed (settings page) and game history browser (/history).
+// Activity feed (settings page) and game history browser (/accounts/history).
 // Everything is rendered with textContent; server strings are never parsed as HTML.
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -50,7 +50,7 @@ export function mountActivity(bearer) {
   const load = async () => {
     const page = await bearer(`/v1/me/activity?limit=10${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
     for (const item of page.items) {
-      const link = item.kind === "game_finished" && item.game ? el("a", { href: `/history?game=${encodeURIComponent(item.game)}`, className: "text-link", textContent: "History" }) : null;
+      const link = item.kind === "game_finished" && item.game ? el("a", { href: `/accounts/history?game=${encodeURIComponent(item.game)}`, className: "text-link", textContent: "History" }) : null;
       list.append(el("li", {}, el("span", {}, activityText(item), link ? " " : "", link), el("time", { dateTime: item.created_at, textContent: when(item.created_at) })));
     }
     cursor = page.next_cursor;
@@ -182,7 +182,7 @@ export async function mountHistory(bearer, account) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     params = historyParams(form);
-    history.replaceState(null, "", params.size ? `/history?${params}` : "/history");
+    history.replaceState(null, "", params.size ? `/accounts/history?${params}` : "/accounts/history");
     void load(true);
   });
   form.addEventListener("reset", () => setTimeout(() => { renderGameFields(); form.requestSubmit(); }));

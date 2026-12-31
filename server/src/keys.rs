@@ -419,7 +419,7 @@ mod tests {
         let state = AuthState::new(
             pool,
             "https://accounts.danteb.com".into(),
-            HashMap::new(),
+            std::collections::HashSet::new(),
             "current".into(),
             current.clone(),
             Some(("next".into(), next.clone())),

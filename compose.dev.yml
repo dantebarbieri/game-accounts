@@ -37,7 +37,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://accounts:local-development-only@postgres/accounts
-      ACCOUNTS_PUBLIC_URL: https://accounts.localhost
+      ACCOUNTS_PUBLIC_URL: https://games.localhost
       ACCOUNTS_PUBLIC_BIND: 0.0.0.0:8080
       ACCOUNTS_INTERNAL_BIND: 172.30.239.2:8081
       ACCOUNTS_GAMES_FILE: /secrets/games.json

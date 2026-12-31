@@ -218,7 +218,7 @@ fn limited() -> ApiError {
     )
 }
 
-fn subject(state: &AuthState, scope: &str, value: &str) -> Vec<u8> {
+pub fn subject(state: &AuthState, scope: &str, value: &str) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(&state.rotate_key).expect("HMAC key");
     mac.update(scope.as_bytes());
     mac.update(&[0]);
@@ -226,7 +226,7 @@ fn subject(state: &AuthState, scope: &str, value: &str) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-async fn count_attempt(
+pub async fn count_attempt(
     tx: &mut Transaction<'_, Postgres>,
     bucket: &str,
     subject: &[u8],
@@ -255,7 +255,7 @@ async fn begin(
     Json(body): Json<ClaimRequest>,
 ) -> ApiResult<Response> {
     auth::class_a(&state, &headers)?;
-    let return_to = body.return_to.as_deref().unwrap_or(&state.public_origin);
+    let return_to = body.return_to.as_deref().unwrap_or("/");
     oauth::validate_return_to(&state, return_to)?;
     if body.username.is_empty()
         || body.username.len() > 256
@@ -617,7 +617,7 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
     async fn proof(state: &AuthState, username: &str, name: Option<&str>) -> Response {
-        let mut body = json!({"username":username,"password":"old Skyjo password","return_to":state.public_origin});
+        let mut body = json!({"username":username,"password":"old Skyjo password","return_to":"/"});
         if let Some(name) = name {
             body["name"] = json!(name);
         }
@@ -741,7 +741,7 @@ mod tests {
         let response = proof(&state, "Alice", None).await;
         assert_eq!(response.status(), StatusCode::OK);
         let binding = cookies(&response);
-        let start = json!({"op":"claim","return_to":state.public_origin});
+        let start = json!({"op":"claim","return_to":"/"});
         assert_eq!(
             request(
                 &state,
@@ -811,7 +811,7 @@ mod tests {
         let response = request(
             state,
             "/v1/auth/passkeys/register/start",
-            Some(json!({"op":"claim","return_to":state.public_origin})),
+            Some(json!({"op":"claim","return_to":"/"})),
             &cookies(&verified),
         )
         .await;
@@ -1040,7 +1040,7 @@ mod tests {
             header::COOKIE,
             HeaderValue::from_str(&cookies(&verified)).unwrap(),
         )]);
-        let (flow, _) = continue_claim(&state, &headers, "passkey-register", &state.public_origin)
+        let (flow, _) = continue_claim(&state, &headers, "passkey-register", "/")
             .await
             .unwrap();
         sqlx::query("UPDATE skyjo_legacy_import SET closes_at=now()-interval '1 second'")
@@ -1174,18 +1174,28 @@ mod tests {
 
     #[cfg(feature = "dev-fake")]
     async fn fake_callback(state: &AuthState, binding: &str, subject: &str) -> (String, String) {
-        let response=request(state,"/v1/auth/flows",
-            Some(json!({"op":"claim","provider":"dev-fake","dev_subject":subject,"return_to":state.public_origin})),binding).await;
+        let response = request(
+            state,
+            "/v1/auth/flows",
+            Some(json!({"op":"claim","provider":"dev-fake","dev_subject":subject,"return_to":"/"})),
+            binding,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let binding = cookies(&response);
         let start = json(response).await;
-        let response = request(state, start["url"].as_str().unwrap(), None, &binding).await;
+        // The router under test is mounted without the site's `/accounts` prefix.
+        let local = |url: &str| url.replace("/accounts/", "/");
+        let response = request(
+            state,
+            &local(start["url"].as_str().unwrap()),
+            None,
+            &binding,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         (
-            response.headers()[header::LOCATION]
-                .to_str()
-                .unwrap()
-                .to_owned(),
+            local(response.headers()[header::LOCATION].to_str().unwrap()),
             binding,
         )
     }

@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-const accounts = "https://accounts.danteb.test";
-const backend = "http://localhost:4310";
+import { accounts, asGuest, expect, install, site, test } from "./site.js";
+test.beforeEach(async ({ context }) => { await install(context); await asGuest(context); });
+test.afterEach(({ context }) => context.unrouteAll({ behavior: "ignoreErrors" }));
 test("claim proxy HTML errors are readable and stay inline without replaying password proof", async ({ page }) => {
   let attempts = 0;
   await page.route(`${accounts}/v1/auth/claim/skyjo`, route => {
@@ -24,7 +24,7 @@ test("claim proxy HTML errors are readable and stay inline without replaying pas
 });
 test("notification registration failure retries once and reports safe inline guidance", async ({ page }) => {
   await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: {
-    games: {}, providers: [], game_options: [{ id: "skyjo", name: "Skyjo" }], vapid_public_key: "AQID"
+    providers: [], game_options: [{ id: "skyjo", name: "Skyjo" }], vapid_public_key: "AQID"
   } }));
   await page.addInitScript(() => {
     (window as any).registrations = 0;
@@ -80,16 +80,16 @@ test("saved passkeys show editable nicknames and added and last-used dates", asy
 });
 test("legacy claim clears passwords and gates fresh OAuth attachment on successful proof", async ({ page }) => {
   let attempts = 0;
-  await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: { games: {}, providers: ["github"] } }));
+  await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: { providers: ["github"] } }));
   await page.route(`${accounts}/v1/auth/claim/skyjo`, async route => {
     const body = route.request().postDataJSON();
-    expect(body).toMatchObject({ username: "LegacyAlice", return_to: accounts });
-    expect(route.request().headers().origin).toBe(accounts);
+    expect(body).toMatchObject({ username: "LegacyAlice", return_to: "/accounts/settings" });
+    expect(route.request().headers().origin).toBe(site);
     attempts++;
     await route.fulfill({ status: attempts === 1 ? 401 : 200, json: attempts === 1 ? { error: "legacy_claim_denied" } : { ok: true, expires_in: 600 } });
   });
   await page.route(`${accounts}/v1/auth/flows`, async route => {
-    expect(route.request().postDataJSON()).toEqual({ op: "claim", provider: "github", return_to: accounts });
+    expect(route.request().postDataJSON()).toEqual({ op: "claim", provider: "github", return_to: "/accounts/settings" });
     await route.fulfill({ json: { id: "claim-flow", url: `${accounts}/claim-complete` } });
   });
   await page.route(`${accounts}/claim-complete`, route => route.fulfill({ body: "Credential attachment started" }));
@@ -111,249 +111,6 @@ test("legacy claim clears passwords and gates fresh OAuth attachment on successf
   await provider.click();
   await expect(page).toHaveURL(`${accounts}/claim-complete`);
 });
-test.beforeEach(async ({ context, request }) => {
-  await request.get(`${backend}/reset`);
-  // Keep real HTTPS sibling origins in the browser while serving all I/O from a local mock.
-  await context.route("https://*.danteb.test/**", async route => {
-    const url = new URL(route.request().url());
-    const port = ({ accounts: 4310, pandemic: 4311, skyjo: 4312, evil: 4313 } as Record<string, number>)[url.hostname.split(".")[0]];
-    const headers = await route.request().allHeaders();
-    // WebKit's intercepted request omits network-added Cookie headers. Use its
-    // actual cookie jar for these same-site requests when forwarding the mock.
-    if (!headers.cookie) {
-      const cookies = await context.cookies(url.href);
-      if (cookies.length) headers.cookie = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join("; ");
-    }
-    const response = await fetch(`http://localhost:${port}${url.pathname}${url.search}`, {
-      method: route.request().method(), headers,
-      ...(route.request().postData() ? { body: route.request().postData() } : {})
-    });
-    // WebKit on Linux also drops cookies set by an intercepted response inside a frame.
-    const [, name, value] = /^([^=]+)=([^;]*)/.exec(response.headers.get("set-cookie") ?? "") ?? [];
-    if (name && test.info().project.name === "webkit") {
-      await context.addCookies([{ name, value, url: url.origin, httpOnly: true, secure: true, sameSite: "Lax" }]).catch(() => {}); // The test may have ended.
-    }
-    if (url.pathname === "/v1/events") {
-      await route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream", "Access-Control-Allow-Origin": "*" }, body: "id: 1\nevent: your_turn\ndata: {\"match\":\"test\"}\n\n" });
-      await response.body?.cancel();
-    } else await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
-  });
-});
-async function ask(page: import("@playwright/test").Page, id: string, extra: Record<string, unknown> = {}) {
-  await page.evaluate(({ id, extra }) => (window as any).ask(id, "game", extra), { id, extra });
-  await expect.poll(() => page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id)?.data.type, id)).toMatch(/token|error/);
-  await expect.poll(() => page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id)?.data, id)).toMatchObject({ type: "token" });
-  return page.evaluate(id => (window as any).messages.find((m: any) => m.data.id === id).data.result, id);
-}
-function claims(token: string) { return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()); }
-test("disallowed embedder receives nothing", async ({ page }) => {
-  await page.goto("https://evil.danteb.test");
-  await page.evaluate(() => (window as any).ask("bad"));
-  await page.waitForTimeout(300);
-  expect(await page.evaluate(() => (window as any).messages)).toEqual([]);
-});
-test("WebKit iframe renews in the background and leaves the shared cookie alone", async ({ context, browserName, request }) => {
-  const a = await context.newPage(), b = await context.newPage();
-  await a.goto("https://pandemic.danteb.test");
-  const first = await ask(a, "first");
-  await b.goto("https://skyjo.danteb.test");
-  const second = await ask(b, "second");
-  expect(second.account.id).toBe(first.account.id);
-  await Promise.all([ask(a, "renew", { force: true }), ask(b, "renew", { force: true })]);
-  const metrics = await (await request.get(`${backend}/metrics`)).json();
-  expect(metrics).toMatchObject({ guest: 1, calls: 4, cookiesSet: browserName === "webkit" ? 1 : 4 });
-});
-test("WebKit iframe with cookies turned off asks for a first-party window", async ({ context, page, browserName, request }) => {
-  test.skip(browserName !== "webkit", "Other engines share the frame lock and never ask.");
-  await context.addInitScript(() => { Object.defineProperty(navigator, "cookieEnabled", { value: false }); });
-  await page.goto("https://pandemic.danteb.test");
-  await page.evaluate(() => (window as any).ask("guard"));
-  await expect.poll(() => page.evaluate(() => (window as any).messages.find((m: any) => m.data.id === "guard")?.data)).toMatchObject({ type: "error", code: "first_party_required" });
-  expect((await (await request.get(`${backend}/metrics`)).json()).calls).toBe(0);
-});
-test("audience comes from validated origin, not hostile message data", async ({ page }) => {
-  await page.goto("https://pandemic.danteb.test");
-  const result = await ask(page, "aud", { audience: "skyjo", aud: "skyjo", embedder_origin: "https://skyjo.danteb.test", scope: "skyjo" });
-  expect(claims(result.access_token).aud).toBe("pandemic");
-  expect(result).not.toHaveProperty("refresh_token");
-  expect(result.account).not.toHaveProperty("login_methods");
-});
-test("simultaneous first visits across games share one guest", async ({ context, request, browserName }) => {
-  const a = await context.newPage(), b = await context.newPage();
-  await Promise.all([a.goto("https://pandemic.danteb.test"), b.goto("https://skyjo.danteb.test")]);
-  let [first, second] = await Promise.all([ask(a, "first"), ask(b, "second")]);
-  // Without a shared lock both may create one; the cookie then settles on one of them.
-  if (browserName === "webkit") {
-    [first, second] = await Promise.all([ask(a, "settled-a", { force: true }), ask(b, "settled-b", { force: true })]);
-  }
-  const metrics = await (await request.get(`${backend}/metrics`)).json();
-  expect(first.account.id, JSON.stringify({ metrics, cookies: await context.cookies() })).toBe(second.account.id);
-  expect(claims(first.access_token).aud).toBe("pandemic");
-  expect(claims(second.access_token).aud).toBe("skyjo");
-  if (browserName !== "webkit") expect(metrics).toMatchObject({ guest: 1, maxActive: 1 });
-});
-test("fresh tokens are shared only within their audience", async ({ context, request }) => {
-  const a = await context.newPage(), b = await context.newPage();
-  await Promise.all([a.goto("https://pandemic.danteb.test"), b.goto("https://pandemic.danteb.test")]);
-  const first = await ask(a, "a");
-  const second = await ask(b, "b");
-  expect(first.access_token).toBe(second.access_token);
-  expect(await (await request.get(`${backend}/metrics`)).json()).toMatchObject({ calls: 1 });
-});
-test("stale refresh is retried once without changing identity", async ({ page, request }) => {
-  await request.get(`${backend}/reset?stale=1`);
-  await page.goto("https://pandemic.danteb.test");
-  await ask(page, "retry");
-  expect(await (await request.get(`${backend}/metrics`)).json()).toMatchObject({ guest: 1, calls: 2 });
-});
-test("wrong source cannot initialize an accounts frame", async ({ page }) => {
-  await page.goto("https://pandemic.danteb.test");
-  const frame = page.frames().find(frame => frame.url().startsWith(accounts))!;
-  await frame.evaluate(() => window.dispatchEvent(new MessageEvent("message", { origin: "https://pandemic.danteb.test", source: window, data: { protocol: "danteb.accounts.v1", id: "wrong", type: "token" } })));
-  await page.waitForTimeout(150);
-  expect(await page.evaluate(() => (window as any).messages.some((m: any) => m.data.id === "wrong"))).toBe(false);
-  await ask(page, "real");
-});
-test("first-party popup binds the retained opener and its game audience", async ({ page }) => {
-  await page.goto("https://skyjo.danteb.test");
-  const popupPromise = page.waitForEvent("popup");
-  await page.evaluate(() => { (window as any).popup = window.open("https://accounts.danteb.test/frame?popup=1", "test-accounts"); });
-  const popup = await popupPromise;
-  await popup.waitForLoadState();
-  await page.evaluate(() => (window as any).popup.postMessage({ protocol: "danteb.accounts.v1", type: "token", id: "popup", scope: "game", aud: "pandemic" }, "https://accounts.danteb.test"));
-  await expect.poll(() => page.evaluate(() => (window as any).messages.find((m: any) => m.data.id === "popup")?.data.type)).toBe("token");
-  const result = await page.evaluate(() => (window as any).messages.find((m: any) => m.data.id === "popup").data.result);
-  expect(claims(result.access_token).aud).toBe("skyjo");
-  await popup.close();
-});
-test("popup with a detached opener sends nothing", async ({ page, request }) => {
-  await page.goto("https://pandemic.danteb.test");
-  const popupPromise = page.waitForEvent("popup");
-  await page.evaluate(() => { (window as any).detached = window.open("https://accounts.danteb.test/frame?popup=1", "detached-accounts"); });
-  const popup = await popupPromise;
-  await popup.waitForLoadState();
-  await popup.evaluate(() => { window.opener = null; });
-  await page.evaluate(() => (window as any).detached.postMessage({ protocol: "danteb.accounts.v1", type: "token", id: "detached", scope: "accounts" }, "https://accounts.danteb.test"));
-  await page.waitForTimeout(150);
-  expect(await page.evaluate(() => (window as any).messages.some((message: any) => message.data.id === "detached"))).toBe(false);
-  expect(await (await request.get(`${backend}/metrics`)).json()).toMatchObject({ calls: 0 });
-  await popup.close();
-});
-test("a retried postMessage cannot rotate logout twice", async ({ page, request }) => {
-  await page.goto("https://pandemic.danteb.test");
-  await ask(page, "initial");
-  await page.evaluate(() => {
-    const target = document.querySelector("iframe")!.contentWindow;
-    const message = { protocol: "danteb.accounts.v1", type: "logout", id: "logout-once", scope: "game" };
-    target.postMessage(message, "https://accounts.danteb.test");
-    target.postMessage(message, "https://accounts.danteb.test");
-  });
-  await expect.poll(() => page.evaluate(() => (window as any).messages.filter((message: any) => message.data.id === "logout-once").length)).toBe(2);
-  expect(await (await request.get(`${backend}/metrics`)).json()).toMatchObject({ guest: 2, calls: 2, maxActive: 1 });
-});
-test("client ignores same-origin replies from the wrong window and keeps tokens out of storage", async ({ page }) => {
-  await page.goto("https://pandemic.danteb.test");
-  await page.evaluate(async () => {
-    const module = await import("https://accounts.danteb.test/dist/index.js");
-    const client = new module.AccountsClient({ origin: "https://accounts.danteb.test", events: false });
-    (window as any).client = client;
-  });
-  await page.evaluate(async () => {
-    const { client } = window as any;
-    const start = client.start();
-    while (!(client as any).pending.size) await new Promise(resolve => setTimeout(resolve, 5));
-    const id = (client as any).pending.keys().next().value;
-    window.dispatchEvent(new MessageEvent("message", { origin: "https://accounts.danteb.test", source: window, data: { protocol: "danteb.accounts.v1", id, type: "token", result: { access_token: "stolen", expires_at: 9999999999, account: { id: "attacker", name: "Attacker", kind: "full" } } } }));
-    await start;
-  });
-  expect(await page.evaluate(() => (window as any).client.getState().account.id)).toBe("guest-1");
-  await expect.poll(() => page.evaluate(() => (window as any).client.getState().games[0])).toMatchObject({ match: "active-1", your_turn: true });
-  expect(await page.evaluate(() => ({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) }))).toEqual({ local: [], session: [] });
-  await page.evaluate(() => (window as any).client.destroy());
-});
-test("event clients reconnect after EOF and restart outages with their last cursor", async ({ page }) => {
-  const cursors: (string | undefined)[] = [];
-  await page.route(`${accounts}/v1/events`, route => {
-    cursors.push(route.request().headers()["last-event-id"]);
-    return cursors.length === 2
-      ? route.fulfill({ status: 503, contentType: "text/html", body: "<!DOCTYPE html>Restarting" })
-      : route.fulfill({ contentType: "text/event-stream", body: `id: ${cursors.length === 1 ? 41 : 42}\nevent: test\ndata: {}\n\n` });
-  });
-  await page.goto("https://pandemic.danteb.test");
-  await page.evaluate(async () => {
-    const { AccountsClient } = await import("https://accounts.danteb.test/dist/index.js");
-    const client = new AccountsClient({ origin: "https://accounts.danteb.test" });
-    (window as any).client = client;
-    (window as any).eventIds = [];
-    client.onEvent(event => (window as any).eventIds.push(event.id));
-  });
-  await page.evaluate(() => (window as any).client.start());
-  await expect.poll(() => page.evaluate(() => (window as any).eventIds), { timeout: 10_000 }).toContain("42");
-  expect(cursors.slice(0, 3)).toEqual([undefined, "41", "41"]);
-  expect(await page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
-  await page.evaluate(() => (window as any).client.destroy());
-});
-test("only one fetch SSE connection per game origin", async ({ context }) => {
-  // Keep the leader's request open. The shared mock normally completes SSE
-  // bodies, so its cumulative reconnect counter is not a concurrency measure.
-  const streams: import("@playwright/test").Route[] = [];
-  await context.route(`${accounts}/v1/events`, route => { streams.push(route); });
-  const pages = await Promise.all([context.newPage(), context.newPage()]);
-  await Promise.all(pages.map(async page => {
-    await page.goto("https://pandemic.danteb.test");
-    await page.evaluate(async () => {
-      const { AccountsClient } = await import("https://accounts.danteb.test/dist/index.js");
-      (window as any).client = new AccountsClient({ origin: "https://accounts.danteb.test" });
-    });
-    await page.evaluate(async () => {
-      await (window as any).client.start();
-    });
-  }));
-  await expect.poll(() => streams.length).toBe(1);
-  const held = await pages[0].evaluate(async () => {
-    const locks = await navigator.locks.query();
-    return locks.held?.filter(lock => lock.name === "accounts-events:https://accounts.danteb.test").length;
-  });
-  expect(held).toBe(1);
-  expect(streams).toHaveLength(1);
-  await streams[0].abort();
-  await Promise.all(pages.map(page => page.evaluate(() => (window as any).client.destroy())));
-});
-
-test("first-party client handoff closes after caching both audiences and never auto-opens", async ({ page, context, request }) => {
-      await page.goto("https://skyjo.danteb.test");
-      await page.evaluate(async () => {
-        const { AccountsClient, registerAccountHeader } = await import("https://accounts.danteb.test/dist/index.js");
-        registerAccountHeader();
-        const client = new AccountsClient({ origin: "https://accounts.danteb.test", events: false });
-        (window as any).client = client;
-        const header = document.createElement("accounts-header") as any; header.client = client; document.body.append(header);
-        const button = document.createElement("button"); button.textContent = "Connect securely"; button.onclick = () => client.openPopup(); document.body.append(button);
-      });
-      const initialPages = context.pages().length;
-      await page.waitForTimeout(100);
-      expect(context.pages().length).toBe(initialPages);
-      const popupPromise = page.waitForEvent("popup");
-      await page.getByRole("button", { name: "Connect securely" }).click();
-      const popup = await popupPromise;
-      await expect.poll(() => page.evaluate(() => (window as any).client.getState().status)).toBe("ready");
-      await expect.poll(() => popup.isClosed()).toBe(true);
-      const before = await (await request.get(`${backend}/metrics`)).json();
-      const gameToken = await page.evaluate(() => (window as any).client.getToken("game"));
-      const accountsToken = await page.evaluate(() => (window as any).client.getToken("accounts"));
-      expect(claims(gameToken).aud).toBe("skyjo");
-      expect(claims(accountsToken).aud).toBe("accounts");
-      expect((await (await request.get(`${backend}/metrics`)).json()).calls).toBe(before.calls);
-      await expect(page.locator("accounts-header").getByRole("link", { name: "Save account" })).toBeVisible();
-      await expect(page.locator("accounts-header").getByRole("link", { name: "Account settings" })).toBeVisible();
-      const logoutPopup = page.waitForEvent("popup");
-      await page.locator("accounts-header").getByRole("button", { name: "Sign out", exact: true }).click();
-      const logout = await logoutPopup;
-      await expect.poll(() => logout.isClosed()).toBe(true);
-      expect(await page.evaluate(() => (window as any).client.getState().account.id)).toBe("guest-2");
-      await page.evaluate(() => (window as any).client.destroy());
-    });
-
 test("a guest saves a resident passkey and signs in from a fresh device session", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "CDP virtual authenticators are Chromium-only; server verifies real UV signatures separately.");
   let saved = false;
@@ -364,13 +121,13 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
     expect(route.request().postDataJSON().op).toBe(registration ? "upgrade" : "login");
     const publicKey = registration ? {
       challenge: "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY",
-      rp: { id: "accounts.danteb.test", name: "Game accounts" },
+      rp: { id: "games.danteb.test", name: "Game accounts" },
       user: { id: "YWJjZGVmZ2hpamtsbW5vcA", name: "Guest-test", displayName: "Guest-test" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
     } : {
       challenge: "MTIzNDU2Nzg5MGFiY2RlZmdoaWprbG1ub3BxcnN0dXY",
-      rpId: "accounts.danteb.test", userVerification: "required",
+      rpId: "games.danteb.test", userVerification: "required",
     };
     await route.fulfill({ json: { id: "test-ceremony", publicKey } });
   });
@@ -379,7 +136,8 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
     expect(body.credential.response.clientDataJSON).toBeTruthy();
     expect(body.credential.response.attestationObject ?? body.credential.response.signature).toBeTruthy();
     saved = true;
-    await route.fulfill({ json: { ok: true, account: account(), return_to: accounts } });
+    await asGuest(context);
+    await route.fulfill({ json: { ok: true, account: account(), return_to: "/accounts/settings" } });
   });
   const session = await context.newCDPSession(page);
   await session.send("WebAuthn.enable");
@@ -402,55 +160,14 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
   await secondSession.send("WebAuthn.addCredential", { authenticatorId:secondAuthenticator.authenticatorId, credential:credentials[0] });
   await second.goto(`${accounts}/login`);
   await second.getByRole("button", { name:"Sign in with a passkey", exact:true }).click();
-  await expect(second).toHaveURL(`${accounts}/`);
+  await expect(second).toHaveURL(`${site}/`);
   await second.goto(`${accounts}/settings`);
   await expect(second.locator("#account-kind")).toHaveText("SAVED ACCOUNT");
   await second.close();
 });
 
-    test("an abandoned helper times out with a clear close action", async ({ page, request }) => {
-      await page.goto("https://skyjo.danteb.test");
-      const popupPromise = page.waitForEvent("popup");
-      await page.evaluate(() => { window.open("https://accounts.danteb.test/frame?popup=1", "abandoned-helper"); });
-      const popup = await popupPromise;
-      await popup.clock.install();
-      await popup.reload();
-      await popup.clock.fastForward(26_000);
-      await expect(popup.getByRole("status")).toContainText("could not finish connecting");
-      await expect(popup.getByRole("button", { name: "Close window" })).toBeVisible();
-      expect(await (await request.get(`${backend}/metrics`)).json()).toMatchObject({ calls: 0 });
-      await popup.close();
-      await page.goto(`${accounts}/frame?popup=1`);
-      await expect(page.getByRole("status")).toContainText("needs to be opened by a game");
-      await expect(page.getByRole("button", { name: "Close window" })).toBeVisible();
-    });
-
-    test("embedded failure recovers by explicit popup and starts events after handoff", async ({ page, request }) => {
-      await page.goto("https://skyjo.danteb.test");
-      await page.evaluate(async () => {
-        const { AccountsClient } = await import("https://accounts.danteb.test/dist/index.js");
-        const client = new AccountsClient({ origin: "https://accounts.danteb.test" });
-        (window as any).client = client;
-        const button = document.createElement("button"); button.textContent = "Reconnect accounts"; button.onclick = () => client.openPopup(); document.body.append(button);
-      });
-      await page.route(`${accounts}/frame`, route => route.fulfill({ contentType:"text/html", body:"<!doctype html><title>Unavailable iframe</title>" }));
-      // Shorten only the deliberately unavailable embedded attempt.
-      await page.evaluate(async () => {
-        (window as any).client.options.timeoutMs = 100;
-        await (window as any).client.start();
-        (window as any).client.options.timeoutMs = 20_000;
-      });
-      expect(await page.evaluate(() => (window as any).client.getState().status)).toBe("unavailable");
-      const popupPromise = page.waitForEvent("popup");
-      await page.getByRole("button", { name: "Reconnect accounts", exact:true }).click();
-      const popup = await popupPromise;
-      await expect.poll(() => popup.isClosed()).toBe(true);
-      await expect.poll(async () => (await (await request.get(`${backend}/metrics`)).json()).sseConnections).toBe(1);
-      await page.evaluate(() => (window as any).client.destroy());
-    });
-
     test("guest settings hide disabled providers, submit changed fields and explain legacy collisions", async ({ page }) => {
-      await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: { games: {}, providers: [], game_options: [
+      await page.route(`${accounts}/v1/config`, route => route.fulfill({ json: { providers: [], game_options: [
         { id: "stratego", name: "Stratego" }, { id: "skyjo", name: "Skyjo" }, { id: "sorry", name: "Sorry!" }, { id: "pandemic", name: "Pandemic" }
       ] } }));
       const edits: unknown[] = [];
@@ -488,11 +205,11 @@ test("a guest saves a resident passkey and signs in from a fresh device session"
       await expect(page.getByRole("heading", { name: "Save your account with a passkey" })).toBeVisible();
       await page.getByRole("button", { name: "Save account with a passkey", exact: true }).click();
       await expect.poll(() => starts.length).toBe(1);
-      expect(starts[0]).toEqual({ op: "upgrade", return_to: accounts });
+      expect(starts[0]).toEqual({ op: "upgrade", return_to: "/accounts/settings" });
       await page.goto(`${accounts}/login`);
       await page.getByRole("button", { name: "Sign in with a passkey", exact: true }).click();
       await expect.poll(() => starts.length).toBe(2);
-      expect(starts[1]).toEqual({ op: "login", return_to: accounts });
+      expect(starts[1]).toEqual({ op: "login", return_to: "/" });
     });
 
     test("settings and profile are responsive in light and dark mode", async ({ page }) => {
@@ -524,7 +241,7 @@ const historyPlayers = [
 ];
 const historyItem = { id: "h-1", game: "pandemic", game_name: "Pandemic", local_ref: "r-1", ended_at: "2026-12-14T19:20:00Z", result: "loss", end: "forfeit",
   game_end: "completed", place: null, score: 2, scores: { cures: 2, outbreaks: 8 }, score_order: "desc", rated: false, duration_secs: 1200,
-  variant: "heroic", facets: { difficulty: "heroic" }, seat: 0, players: historyPlayers, replay_url: "https://pandemic.danteb.test/replay/r-1", replay: { available: true } };
+  variant: "heroic", facets: { difficulty: "heroic" }, seat: 0, players: historyPlayers, replay_url: `${site}/pandemic/replay/r-1`, replay: { available: true } };
 
 test("history page renders, filters on the server and links replays", async ({ page }) => {
   const errors: string[] = [];
@@ -545,7 +262,7 @@ test("history page renders, filters on the server and links replays", async ({ p
   await expect(entry).toContainText("Pandemic · Loss");
   await expect(entry).toContainText("vs Planner-PA (heroic)");
   await expect(entry).toContainText("cures 2 · outbreaks 8");
-  await expect(entry.getByRole("link", { name: "Watch replay" })).toHaveAttribute("href", "https://pandemic.danteb.test/replay/r-1");
+  await expect(entry.getByRole("link", { name: "Watch replay" })).toHaveAttribute("href", `${site}/pandemic/replay/r-1`);
   await page.getByLabel("Game", { exact: true }).selectOption("pandemic");
   await page.getByLabel("Difficulty", { exact: true }).selectOption("heroic");
   await page.getByLabel("Outbreaks at most").fill("3");
@@ -582,5 +299,5 @@ test("settings shows the private activity feed", async ({ page }) => {
   const feed = page.locator("#activity");
   await expect(feed).toContainText("Bo accepted your friend request.");
   await expect(feed).toContainText("You won a game of Skyjo (1st of 3).");
-  await expect(feed.getByRole("link", { name: "History" })).toHaveAttribute("href", "/history?game=skyjo");
+  await expect(feed.getByRole("link", { name: "History" })).toHaveAttribute("href", "/accounts/history?game=skyjo");
 });

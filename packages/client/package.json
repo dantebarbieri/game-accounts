@@ -1,6 +1,6 @@
 {
   "name": "@danteb/accounts-client",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "type": "module",
   "files": ["dist"],
   "exports": {

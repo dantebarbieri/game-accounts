@@ -50,7 +50,7 @@ export async function mountAlerts(bearer, account, key) {
   text.textContent = "We'll tell you on this device when a friend invites you, even when this page is closed.";
   button.hidden = false;
   if (guest && iphone()) {
-    // A Home Screen icon starts as a new guest that nobody is friends with.
+    // A Home Screen icon has its own guest that nobody is friends with.
     text.textContent = "Sign in first, so friends who invite you reach you here. Then turn on alerts.";
     byId("alerts-login").hidden = false;
     button.classList.remove("primary");

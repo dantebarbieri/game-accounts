@@ -72,6 +72,9 @@ struct Registration {
     state: PasskeyRegistration,
     user_id: Uuid,
     name: String,
+    /// The hash of the recovery link this uses up.
+    #[serde(default)]
+    recovery: Option<Vec<u8>>,
 }
 
 fn failed() -> ApiError {
@@ -121,10 +124,23 @@ async fn register_start(
         let id = Uuid::new_v4();
         (id, format!("Player-{}", &id.simple().to_string()[..12]))
     };
-    let stored: Vec<Value> = sqlx::query_scalar("SELECT passkey FROM passkeys WHERE account_id=$1")
-        .bind(user_id)
-        .fetch_all(&state.db)
-        .await?;
+    begin_registration(&state, flow, &binding, user_id, name, None).await
+}
+
+pub async fn begin_registration(
+    state: &AuthState,
+    flow: oauth::Flow,
+    binding: &str,
+    user_id: Uuid,
+    name: String,
+    recovery: Option<Vec<u8>>,
+) -> ApiResult<Response> {
+    let stored: Vec<Value> =
+        sqlx::query_scalar("SELECT passkey FROM passkeys WHERE account_id=$1 AND rp_id=$2")
+            .bind(user_id)
+            .bind(&state.rp_id)
+            .fetch_all(&state.db)
+            .await?;
     let exclude = stored
         .into_iter()
         .map(serde_json::from_value::<Passkey>)
@@ -143,13 +159,14 @@ async fn register_start(
         state: registration,
         user_id,
         name,
+        recovery,
     };
     sqlx::query("UPDATE auth_flows SET ceremony=$2 WHERE id=$1")
         .bind(flow.id)
         .bind(serde_json::to_value(ceremony).map_err(|_| auth::internal())?)
         .execute(&state.db)
         .await?;
-    start_response(flow.id, options, &binding)
+    start_response(flow.id, options, binding)
 }
 
 fn require_resident_options(options: &mut Value) -> ApiResult<()> {
@@ -189,6 +206,10 @@ async fn register_finish(
     if flow.op == "claim" && crate::legacy::complete_claim(&mut tx, &flow).await? != user_id {
         return Err(auth::unauthorized());
     }
+    if flow.op == "recover" {
+        let link = registration.recovery.ok_or_else(auth::unauthorized)?;
+        crate::recovery::consume(&mut tx, user_id, &link).await?;
+    }
     if flow.op == "signup" {
         sqlx::query("INSERT INTO accounts(id,name,kind) VALUES($1,$2,'full')")
             .bind(user_id)
@@ -209,19 +230,23 @@ async fn register_finish(
         auth::lock_session(&mut tx, sid, account.id, flow.op == "link").await?;
     }
     if (flow.op == "upgrade" && account.kind != "guest")
-        || (flow.op == "link" && account.kind != "full")
-        || !matches!(flow.op.as_str(), "signup" | "link" | "upgrade" | "claim")
+        || (matches!(flow.op.as_str(), "link" | "recover") && account.kind != "full")
+        || !matches!(
+            flow.op.as_str(),
+            "signup" | "link" | "upgrade" | "claim" | "recover"
+        )
     {
         return Err(auth::unauthorized());
     }
     let inserted = sqlx::query(
-        "INSERT INTO passkeys(cred_id,account_id,passkey,label) VALUES($1,$2,$3,$4)
+        "INSERT INTO passkeys(cred_id,account_id,passkey,label,rp_id) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(cred_id) DO NOTHING",
     )
     .bind(passkey.cred_id().as_slice())
     .bind(user_id)
     .bind(serde_json::to_value(&passkey).map_err(|_| auth::internal())?)
     .bind(label)
+    .bind(&state.rp_id)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
@@ -239,6 +264,9 @@ async fn register_finish(
     let mut response =
         Json(json!({"ok":true,"return_to":flow.return_to,"account":account})).into_response();
     if flow.op != "link" {
+        if flow.op == "recover" {
+            crate::admin::revoke_all(&mut tx, user_id).await?;
+        }
         if flow.op == "claim" {
             crate::legacy::revoke_previous_session(&mut tx, &headers).await?;
         } else if let Ok((old_sid, _)) = auth::current_session(&state, &headers).await {
@@ -321,13 +349,15 @@ async fn authenticate_finish(
     let account = sqlx::query_as::<_, Account>(
         "SELECT id,name::text,kind,flag FROM accounts WHERE id=$1 AND status='active' AND kind='full' FOR UPDATE")
         .bind(user_id).fetch_optional(&mut *tx).await?.ok_or_else(auth::unauthorized)?;
-    let row =
-        sqlx::query("SELECT passkey FROM passkeys WHERE cred_id=$1 AND account_id=$2 FOR UPDATE")
-            .bind(cred_id)
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(auth::unauthorized)?;
+    let row = sqlx::query(
+        "SELECT passkey FROM passkeys WHERE cred_id=$1 AND account_id=$2 AND rp_id=$3 FOR UPDATE",
+    )
+    .bind(cred_id)
+    .bind(user_id)
+    .bind(&state.rp_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(auth::unauthorized)?;
     if let Some(sid) = flow.session_id {
         auth::lock_session(&mut tx, sid, account.id, false).await?;
     }
@@ -394,13 +424,15 @@ async fn rename(
         .execute(&mut *tx)
         .await?;
     auth::lock_session(&mut tx, sid, account.id, true).await?;
-    let updated = sqlx::query("UPDATE passkeys SET label=$3 WHERE cred_id=$1 AND account_id=$2")
-        .bind(cred_id)
-        .bind(account.id)
-        .bind(label)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+    let updated =
+        sqlx::query("UPDATE passkeys SET label=$3 WHERE cred_id=$1 AND account_id=$2 AND rp_id=$4")
+            .bind(cred_id)
+            .bind(account.id)
+            .bind(label)
+            .bind(&state.rp_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
     if updated == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
     }
@@ -426,22 +458,17 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     auth::lock_session(&mut tx, sid, account.id, true).await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM passkeys WHERE account_id=$1)
-        +(SELECT count(*) FROM oauth_identities WHERE account_id=$1)",
-    )
-    .bind(account.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if account.kind != "full" || count <= 1 {
+    if account.kind != "full" || auth::login_methods(&state, &mut tx, account.id).await? <= 1 {
         return Err(auth::conflict("last_login_method"));
     }
-    let deleted = sqlx::query("DELETE FROM passkeys WHERE cred_id=$1 AND account_id=$2")
-        .bind(cred_id)
-        .bind(account.id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+    let deleted =
+        sqlx::query("DELETE FROM passkeys WHERE cred_id=$1 AND account_id=$2 AND rp_id=$3")
+            .bind(cred_id)
+            .bind(account.id)
+            .bind(&state.rp_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
     if deleted == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "method_not_found".into()));
     }
@@ -524,12 +551,15 @@ mod tests {
             (b"own".as_slice(), owner.id),
             (b"other".as_slice(), other.id),
         ] {
-            sqlx::query("INSERT INTO passkeys(cred_id,account_id,passkey) VALUES($1,$2,'{}')")
-                .bind(id)
-                .bind(account)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO passkeys(cred_id,account_id,passkey,rp_id) VALUES($1,$2,'{}',$3)",
+            )
+            .bind(id)
+            .bind(account)
+            .bind(&state.rp_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         }
         tx.commit().await.unwrap();
         let cookie = format!("{REFRESH_COOKIE}={refresh}");
@@ -717,7 +747,7 @@ mod tests {
             headers(&state, &cookie),
             Json(Start {
                 op: "upgrade".into(),
-                return_to: state.public_origin.clone(),
+                return_to: "/".into(),
             }),
         )
         .await
@@ -778,7 +808,7 @@ mod tests {
             headers(&state, ""),
             Json(Start {
                 op: "login".into(),
-                return_to: state.public_origin.clone(),
+                return_to: "/".into(),
             }),
         )
         .await
@@ -849,8 +879,8 @@ mod tests {
 
     #[test]
     fn registration_requires_resident_key_and_uv() {
-        let origin = Url::parse("https://accounts.danteb.com").unwrap();
-        let webauthn = WebauthnBuilder::new("accounts.danteb.com", &origin)
+        let origin = Url::parse("https://games.danteb.com").unwrap();
+        let webauthn = WebauthnBuilder::new("games.danteb.com", &origin)
             .unwrap()
             .build()
             .unwrap();
@@ -874,8 +904,8 @@ mod tests {
     }
     #[test]
     fn discoverable_login_has_no_account_selected_by_caller() {
-        let origin = Url::parse("https://accounts.danteb.com").unwrap();
-        let webauthn = WebauthnBuilder::new("accounts.danteb.com", &origin)
+        let origin = Url::parse("https://games.danteb.com").unwrap();
+        let webauthn = WebauthnBuilder::new("games.danteb.com", &origin)
             .unwrap()
             .build()
             .unwrap();

@@ -3,6 +3,15 @@
 /** An absolute link, or null while this player is not sharing the game. */
 export type ReplayLink = string | null;
 
+export interface ReplayLinkRequest {
+  /** The game's registry id, such as `skyjo`. It is also the game's path on the site. */
+  game: string;
+  localRef: string;
+  /** From `getToken("game")`. */
+  token: string;
+  method?: "GET" | "POST" | "DELETE";
+}
+
 export class ReplayShareError extends Error {
   constructor(readonly status: number) {
     super(status === 0
@@ -16,14 +25,13 @@ export class ReplayShareError extends Error {
 
 /**
  * Reads (GET), turns on (POST) or turns off (DELETE) this player's link.
+ * The game's server answers with its own path, without the `/{game}` the proxy removed.
  * `undefined` means this player cannot share this game, so show no button.
  */
-export async function replayLink(
-  localRef: string, token: string, method: "GET" | "POST" | "DELETE" = "GET"
-): Promise<ReplayLink | undefined> {
+export async function replayLink({ game, localRef, token, method = "GET" }: ReplayLinkRequest): Promise<ReplayLink | undefined> {
   let response: Response;
   try {
-    response = await fetch(`/api/replays/${encodeURIComponent(localRef)}/share`, {
+    response = await fetch(`/${game}/api/replays/${encodeURIComponent(localRef)}/share`, {
       method, cache: "no-store", headers: { Authorization: `Bearer ${token}` }
     });
   } catch { throw new ReplayShareError(0); }
@@ -32,7 +40,7 @@ export async function replayLink(
   let state: { url?: unknown };
   try { state = await response.json() as { url?: unknown }; }
   catch { throw new ReplayShareError(response.status); }
-  return typeof state.url === "string" ? new URL(state.url, window.location.origin).href : null;
+  return typeof state.url === "string" ? `${window.location.origin}/${game}${state.url}` : null;
 }
 
 /** Phones and tablets have a share sheet worth offering. */
