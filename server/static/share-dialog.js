@@ -23,7 +23,7 @@ const STYLE = `
     border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--text);
     font: 400 1rem/1.5 var(--share-font, system-ui, sans-serif); text-align: start; }
   dialog::backdrop { background: #0009; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: min(1rem, 3vw); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: min(1rem, 3vw); }
   h2 { margin: 0; font-size: 1.2rem; line-height: 1.3; outline: none; }
   p { margin: .75rem 0 0; }
   label { display: block; margin-top: 1rem; font-size: .875rem; font-weight: 600; }
@@ -89,7 +89,7 @@ export function openShareDialog(options) {
     const status = make("p"), problem = make("p");
     status.setAttribute("role", "status");
     problem.setAttribute("role", "alert");
-    const dialog = make("dialog", {}, make("header", {}, heading, close), make("p", { id: "about", textContent: revealed(game) }), linked, first, status, problem);
+    const dialog = make("dialog", {}, make("div", { className: "bar" }, heading, close), make("p", { id: "about", textContent: revealed(game) }), linked, first, status, problem);
     dialog.setAttribute("aria-labelledby", "title");
     dialog.setAttribute("aria-describedby", "about");
     const render = () => {

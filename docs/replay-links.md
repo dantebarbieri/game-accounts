@@ -200,10 +200,14 @@ older than the shared one and need not be copied.
 10. `/shared/{token}`: the normal viewer without asking for an account, `hideFromSearch()`
     while it is open, a title that says what it is, and plain messages for a link that
     stopped (404) and for a replay this version cannot play (422). Let the viewer also work
-    with the names of the public copy.
+    with the names of the public copy. The accounts code must not start here: keep the
+    page outside the accounts provider, or a visitor is signed in or made a guest just by
+    opening a link.
 11. Test in a browser: share, open the link signed out in another context, stop, and see it
     dead. `five-crowns-server/examples/share-server.rs` is a game server with in-memory
-    accounts for this.
+    accounts for this. The dialog is in a shadow root, in a `<div>` at the end of `<body>`.
+    Playwright's locators find it, but `document.querySelector` does not, so page audits
+    (contrast, tap targets, overflow) must look into the `shadowRoot` too.
 
 Nothing changes in Accounts. Once the game is deployed, check that its rows on
 `/accounts/history` have a "Share" button that gives the same link as the game.

@@ -70,6 +70,8 @@ test("history marks shared games and shares, stops and shares again", async ({ p
   await row(page, "fc-1").getByRole("button").click();
   await expect(dialog(page)).toContainText("Anyone with the link can watch this whole game and see every hand, with your name but nobody else’s.");
   await expect(field(page)).toBeHidden();
+  // A <header> in here would count as a second banner of the page.
+  await expect(page.locator("dialog[open] header")).toHaveCount(0);
   await press(page, "Make a link");
   await expect(field(page)).toHaveValue(`${site}/fivecrowns/shared/new1`);
   await expect(dialog(page).getByRole("status")).toHaveText("The link is ready.");
