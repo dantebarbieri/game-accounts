@@ -128,6 +128,13 @@ client through the DOM element/ref after mounting. Remove the element or set its
 `client` property to `null` on teardown; do not destroy a client shared elsewhere.
 No framework-specific wrapper is required.
 
+## Replay links
+
+`@danteb/accounts-client/replay-share` holds the browser side of public replay links
+and imports nothing else: `replayLink(localRef, token, method)` reads, makes or stops
+the player's link, `copyLink` and `openShareSheet` must be called straight from a tap,
+and `hideFromSearch()` marks a shared page. The contract is in `docs/replay-links.md`.
+
 ## Accounts-origin assets / backend contract
 
 Serve `server/static/frame.html` at `/frame`, and the unified `index.html` at

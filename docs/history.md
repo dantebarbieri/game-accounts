@@ -297,6 +297,8 @@ Browser behavior:
   instead of crashing. Prefer rendering from stored per-step views
   (`view_after`), which need no engine, over re-simulating.
 - A missing bundle for a finished account game shows "Replay unavailable".
+- A participant can also make a public link to a finished game. See
+  [`replay-links.md`](replay-links.md).
 
 ## Data model (migration `0004_history.sql`)
 

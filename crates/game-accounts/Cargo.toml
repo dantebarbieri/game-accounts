@@ -7,7 +7,7 @@ description = "Offline account admission and transactional game result delivery"
 
 [features]
 default = []
-dev-fake = ["dep:ed25519-dalek", "dep:rand"]
+dev-fake = ["dep:ed25519-dalek"]
 
 [dependencies]
 async-trait = "0.1"
@@ -16,7 +16,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "2", features = ["rand_core"], optional = true }
 futures-util = "0.3"
 jsonwebtoken = "9"
-rand = { version = "0.8", optional = true }
+rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

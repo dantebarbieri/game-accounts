@@ -145,11 +145,9 @@ impl TokenVerifier {
     /// numbers increase globally, so gaps from game-specific filtering are valid.
     pub fn apply_event(&self, envelope: &EventEnvelope, now: i64) -> Result<bool, AuthError> {
         let mut state = self.state.write().map_err(|_| AuthError::NeedsSnapshot)?;
-        if matches!(envelope.event, AccountsEvent::Snapshot { .. }) {
-            if state.seq.is_some_and(|seq| envelope.seq < seq) {
-                return Ok(false);
-            }
-        } else {
+        // A snapshot opens a stream, so it is always the latest word. Its number can
+        // be lower than ours: accounts forgets events after a day.
+        if !matches!(envelope.event, AccountsEvent::Snapshot { .. }) {
             if envelope.seq != 0 && state.seq.is_some_and(|seq| envelope.seq <= seq) {
                 return Ok(false);
             }

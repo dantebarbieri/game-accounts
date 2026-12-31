@@ -1,0 +1,70 @@
+/** Public links to finished replays: docs/replay-links.md. Safe to import without the rest of the client. */
+
+/** An absolute link, or null while this player is not sharing the game. */
+export type ReplayLink = string | null;
+
+export class ReplayShareError extends Error {
+  constructor(readonly status: number) {
+    super(status === 0
+      ? "The server cannot be reached. Check your connection and try again."
+      : status === 429
+        ? "Too many tries. Please wait a few minutes."
+        : "Sharing did not work. Please try again.");
+    this.name = "ReplayShareError";
+  }
+}
+
+/**
+ * Reads (GET), turns on (POST) or turns off (DELETE) this player's link.
+ * `undefined` means this player cannot share this game, so show no button.
+ */
+export async function replayLink(
+  localRef: string, token: string, method: "GET" | "POST" | "DELETE" = "GET"
+): Promise<ReplayLink | undefined> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/replays/${encodeURIComponent(localRef)}/share`, {
+      method, cache: "no-store", headers: { Authorization: `Bearer ${token}` }
+    });
+  } catch { throw new ReplayShareError(0); }
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new ReplayShareError(response.status);
+  let state: { url?: unknown };
+  try { state = await response.json() as { url?: unknown }; }
+  catch { throw new ReplayShareError(response.status); }
+  return typeof state.url === "string" ? new URL(state.url, window.location.origin).href : null;
+}
+
+/** Phones and tablets have a share sheet worth offering. */
+export const hasShareSheet = (): boolean =>
+  typeof navigator.share === "function" && window.matchMedia("(pointer: coarse)").matches;
+
+/**
+ * Opens the share sheet. Call it straight from a tap, with a link that is there
+ * already: iPhones refuse once anything was awaited. False if it did not open.
+ */
+export async function openShareSheet(url: string, title: string): Promise<boolean> {
+  try { await navigator.share({ title, url }); return true; }
+  catch (error) { return error instanceof Error && error.name === "AbortError"; }
+}
+
+/** Copies the link, also straight from a tap. If the browser refuses, selects it in `field` and returns false. */
+export async function copyLink(url: string, field?: HTMLInputElement | null): Promise<boolean> {
+  try { await navigator.clipboard.writeText(url); return true; }
+  catch {
+    field?.focus();
+    field?.setSelectionRange(0, field.value.length);
+    return false;
+  }
+}
+
+/** Keeps a shared page out of search engines and its address out of referrers. Undo it when leaving the page. */
+export function hideFromSearch(): () => void {
+  const tags = [["robots", "noindex, nofollow, noarchive"], ["referrer", "no-referrer"]].map(([name, content]) => {
+    const tag = document.createElement("meta");
+    tag.name = name; tag.content = content;
+    document.head.append(tag);
+    return tag;
+  });
+  return () => tags.forEach(tag => tag.remove());
+}

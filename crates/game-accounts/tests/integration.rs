@@ -1464,3 +1464,128 @@ async fn history_is_staged_transactionally_and_delivered_exactly_once_with_retri
     let mut tx = store.begin().await.unwrap();
     assert!(tx.report_history(Uuid::new_v4(), &invalid).await.is_err());
 }
+
+async fn accounts_says(client: &AccountsClient, seq: u64, event: AccountsEvent) {
+    let envelope = EventEnvelope { seq, event };
+    client.apply_event(envelope, 10_001).await.unwrap();
+}
+
+fn snapshot(fake: &FakeAccounts, gone: &[Uuid]) -> AccountsEvent {
+    AccountsEvent::Snapshot {
+        revoked_sids: vec![],
+        suspended_accounts: gone.to_vec(),
+        keys: fake.issuer.jwks(),
+    }
+}
+
+/// Two players of one game, and what each link does to the other.
+async fn share_lifecycle(store: &Store, client: &AccountsClient, fake: &FakeAccounts) {
+    let (game, ann, ben) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    accounts_says(client, 1, snapshot(fake, &[])).await;
+    assert_eq!(store.replay_share(game, ann).await.unwrap(), None);
+
+    let (first, again) = tokio::join!(
+        store.share_replay(game, ann, 1),
+        store.share_replay(game, ann, 2)
+    );
+    let first = first.unwrap();
+    assert_eq!(first, again.unwrap(), "pressing twice gives one link");
+    assert_eq!(first.token.len(), SHARE_TOKEN_LEN);
+    assert_eq!(
+        store.replay_share(game, ann).await.unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(
+        ShareState::from(Some(first.clone())).url,
+        Some(format!("/shared/{}", first.token))
+    );
+    let bens = store.share_replay(game, ben, 3).await.unwrap();
+    assert_ne!(bens.token, first.token);
+
+    store.stop_sharing_replay(game, ann).await.unwrap();
+    store.stop_sharing_replay(game, ann).await.unwrap();
+    assert_eq!(client.shared_replay(&first.token).await.unwrap(), None);
+    assert_eq!(
+        client.shared_replay(&bens.token).await.unwrap(),
+        Some(bens.clone())
+    );
+
+    let second = store.share_replay(game, ann, 4).await.unwrap();
+    assert_ne!(second.token, first.token, "an old link never comes back");
+    assert_eq!(client.shared_replay(&first.token).await.unwrap(), None);
+    assert_eq!(
+        client.shared_replay(&second.token).await.unwrap(),
+        Some(second.clone())
+    );
+    for wrong in [
+        String::new(),
+        game.to_string(),
+        second.token.to_uppercase().replace(char::is_numeric, "A"),
+        format!("{}0", second.token),
+        "' OR 1=1 --".to_owned(),
+        "0".repeat(SHARE_TOKEN_LEN),
+    ] {
+        assert_eq!(client.shared_replay(&wrong).await.unwrap(), None, "{wrong}");
+    }
+
+    // Ann deletes her account. Ben's link is his own.
+    let deleted = AccountsEvent::Suspended { account_id: ann };
+    accounts_says(client, 0, deleted).await;
+    assert_eq!(client.shared_replay(&second.token).await.unwrap(), None);
+    assert_eq!(client.shared_replay(&bens.token).await.unwrap(), Some(bens));
+}
+
+#[tokio::test]
+async fn replay_links_belong_to_one_player_and_end_when_stopped_or_deleted() {
+    let (store, client, fake) = memory().await;
+    share_lifecycle(&store, &client, &fake).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database in GAME_ACCOUNTS_TEST_POSTGRES"]
+async fn postgres_replay_links_follow_the_same_rules() {
+    let url = std::env::var("GAME_ACCOUNTS_TEST_POSTGRES")
+        .expect("set GAME_ACCOUNTS_TEST_POSTGRES to an isolated database");
+    let store = Store::connect(&url).await.unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let client = client(store.clone(), fake.clone()).await;
+    share_lifecycle(&store, &client, &fake).await;
+    store.pool().close().await;
+}
+
+#[tokio::test]
+async fn replay_links_survive_an_accounts_outage_but_not_a_missed_deletion() {
+    let disk = Disk::new();
+    let store = Store::connect(&disk.url).await.unwrap();
+    let fake = Arc::new(FakeAccounts::default());
+    let (game, ann) = (Uuid::new_v4(), Uuid::new_v4());
+    let share = store.share_replay(game, ann, 1).await.unwrap();
+    let before = client(store.clone(), fake.clone()).await;
+    assert_eq!(
+        before.shared_replay(&share.token).await.unwrap(),
+        None,
+        "nothing is known about any account yet"
+    );
+    accounts_says(&before, 500, snapshot(&fake, &[])).await;
+    before.verifier().require_snapshot().unwrap();
+    assert_eq!(
+        before.shared_replay(&share.token).await.unwrap(),
+        Some(share.clone()),
+        "accounts cannot be reached"
+    );
+    store.pool().close().await;
+
+    // The game restarts while accounts is still away.
+    let store = Store::connect(&disk.url).await.unwrap();
+    let after = client(store.clone(), fake.clone()).await;
+    assert!(after.shared_replay(&share.token).await.unwrap().is_some());
+    // Accounts has forgotten its old events by now, so its numbers start low.
+    accounts_says(&after, 0, snapshot(&fake, &[ann])).await;
+    assert_eq!(after.shared_replay(&share.token).await.unwrap(), None);
+    store.pool().close().await;
+
+    let store = Store::connect(&disk.url).await.unwrap();
+    let last = client(store.clone(), fake).await;
+    assert_eq!(last.shared_replay(&share.token).await.unwrap(), None);
+    store.pool().close().await;
+}

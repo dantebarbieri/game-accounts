@@ -231,7 +231,8 @@ covers every started game with at least one saved account, including casual,
 abandoned and forfeited games and anonymous seats. Each game also serves
 `/replay/{local_ref}` with participant-only `/api/replays` access. The full
 contract, product rules and owner-only `/v1/me/history` and `/v1/me/activity`
-APIs are in [`docs/history.md`](docs/history.md).
+APIs are in [`docs/history.md`](docs/history.md). Players can make public links to
+finished replays; that contract is in [`docs/replay-links.md`](docs/replay-links.md).
 
 ## Administration
 

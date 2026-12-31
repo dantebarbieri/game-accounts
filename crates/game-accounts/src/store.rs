@@ -172,6 +172,7 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS game_replays (local_ref TEXT PRIMARY KEY REFERENCES game_rooms(local_ref), body TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS game_clocks (local_ref TEXT NOT NULL, seat BIGINT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(local_ref,seat))",
             "CREATE TABLE IF NOT EXISTS accounts_history_outbox (local_ref TEXT PRIMARY KEY, body TEXT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, next_attempt BIGINT NOT NULL DEFAULT 0, parked BIGINT NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS replay_shares (token TEXT PRIMARY KEY, local_ref TEXT NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, UNIQUE(local_ref, account_id))",
         ] {
             sqlx::query(ddl).execute(&store.pool).await?;
         }

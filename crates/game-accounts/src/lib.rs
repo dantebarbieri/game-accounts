@@ -56,6 +56,10 @@
 //!   saved accounts, including abandoned/forfeited games and anonymous seats)
 //!   in the caller's transaction; delivery retries like the ledger. Contract:
 //!   `docs/history.md`.
+//! - [`Store::share_replay`], [`Store::stop_sharing_replay`] and
+//!   [`AccountsClient::shared_replay`] keep public links to finished replays;
+//!   [`shared_names`] hides the other people in them. Contract:
+//!   `docs/replay-links.md`.
 //! - [`AccountsClient::turn`], `room_request_ack`, and `presence` are async
 //!   best-effort calls with explicit errors. Current turn snapshots are cached
 //!   and resent at startup and on stream reconnect. `refresh_bots` persists the bot map;
@@ -84,6 +88,7 @@ pub mod auth;
 pub mod client;
 pub mod health;
 pub mod protocol;
+pub mod share;
 pub mod store;
 
 #[cfg(feature = "dev-fake")]
@@ -96,6 +101,9 @@ pub use client::{
 };
 pub use health::{clock_credit, ClockCredit, Health, HealthMachine, Unavailability};
 pub use protocol::*;
+pub use share::{
+    shared_names, ReplayShare, ShareState, SharedSeat, SHARED_HEADERS, SHARE_TOKEN_LEN,
+};
 pub use store::{
     DeliveryItem, GameClock, GameRoom, LedgerEntry, LoggedAction, RecordError, ReplayBundle,
     Staged, Store, StoreTx,
