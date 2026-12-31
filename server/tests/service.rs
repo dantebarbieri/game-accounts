@@ -2049,6 +2049,38 @@ async fn admin_changes_need_the_owner_and_a_recent_passkey(db: PgPool) {
         .unwrap();
     assert_eq!(stale(own).await, StatusCode::OK);
     assert_eq!(stale("https://evil.example").await, StatusCode::FORBIDDEN);
+
+    // Suspending someone signs their browser out; it does not hand it a guest.
+    let player = account(&state).await;
+    let mut tx = state.db.begin().await.unwrap();
+    let details: Account =
+        sqlx::query_as("SELECT id,name::text,kind,flag FROM accounts WHERE id=$1")
+            .bind(player)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let (_, players, _) = auth::create_session(&mut tx, &details, "test", None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let post = |path: &str, token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/accounts{path}"))
+            .header("Origin", own)
+            .header("Content-Type", "application/json")
+            .header("Cookie", format!("{REFRESH_COOKIE}={token}"))
+    };
+    let suspend = json!({"action":"suspend","reason":"test"}).to_string();
+    let request = post(&format!("/admin/accounts/{player}"), &token);
+    let (status, _, body) = send(&app, request, &suspend).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = post("/v1/session/ensure", &players);
+    let (status, _, body) = send(&app, request, r#"{"scope":"game","game":"stratego"}"#).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, r#"{"account":null}"#)
+    );
     for change in [
         "reauth_at=now()-interval '6 minutes'",
         "reauth_at=now(),reauth_method='github'",
@@ -2061,4 +2093,47 @@ async fn admin_changes_need_the_owner_and_a_recent_passkey(db: PgPool) {
             .unwrap();
         assert_eq!(stale(own).await, StatusCode::FORBIDDEN, "{change}");
     }
+}
+
+/// Games stop a deleted player's replay links on the strength of this list, so it must
+/// name the account to a game that connects long after the deletion.
+#[sqlx::test(migrations = "./migrations")]
+async fn games_learn_of_a_deleted_account_however_late_they_connect(db: PgPool) {
+    let mut state = setup(db).await;
+    // The stream ends once the other half is gone.
+    let (_running, shutdown) = tokio::sync::watch::channel(false);
+    state.shutdown = shutdown;
+    state.auth.initialize_keys().await.unwrap();
+    let (gone, stays) = (account(&state).await, account(&state).await);
+    let token = bearer(&state, gone).await;
+    sqlx::query("UPDATE sessions SET reauth_at=now() WHERE account_id=$1")
+        .bind(gone)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let app = http::public_routes()
+        .merge(http::internal_routes())
+        .with_state(state.clone());
+    let (status, body) = call(app.clone(), "DELETE", "/v1/me", json!({}), &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    accounts_server::admin::maintenance(&state).await.unwrap();
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/internal/v1/events")
+                .header("Authorization", format!("Bearer {CREDENTIAL}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    let first = String::from_utf8(first.to_vec()).unwrap();
+    assert!(first.contains("Snapshot"), "{first}");
+    let data = first.lines().find_map(|l| l.strip_prefix("data:")).unwrap();
+    let snapshot: Value = serde_json::from_str(data.trim()).unwrap();
+    assert_eq!(snapshot["suspended_accounts"], json!([gone]));
+    assert!(!first.contains(&stays.to_string()));
 }

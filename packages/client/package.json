@@ -5,7 +5,8 @@
   "files": ["dist"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./header": { "types": "./dist/header.d.ts", "import": "./dist/header.js" }
+    "./header": { "types": "./dist/header.d.ts", "import": "./dist/header.js" },
+    "./replay-share": { "types": "./dist/replay-share.d.ts", "import": "./dist/replay-share.js" }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/export-symbol.mjs",

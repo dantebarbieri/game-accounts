@@ -93,6 +93,8 @@ ratings and friends keep their IDs and are untouched.
 - The service worker is served from and scoped to `/{game}/`. It must only read
   or delete caches with its own game's prefix. `caches.keys()` now lists every
   game's caches.
+- Links to shared replays are `/{game}/shared/{token}`. The page's `Link` header
+  names `/{game}/api/shared/{token}`. See `docs/replay-links.md`.
 - The manifest `id`, `start_url`, `scope`, icons and shortcuts use `/{game}/`.
 - Prefix `localStorage`, `sessionStorage`, IndexedDB, `BroadcastChannel` and Web
   Lock names with the game. A shared `theme` key is fine if its values match.
@@ -102,9 +104,10 @@ ratings and friends keep their IDs and are untouched.
 ## Old addresses
 
 Each old host redirects to the same place under its new path, keeping the rest
-of the URL. Its old service worker URL instead serves a worker that deletes that
-host's caches, unregisters itself and reloads open pages. Otherwise installed
-games would keep opening their cached version.
+of the URL, so replay links sent earlier still open. Its old service worker URL
+instead serves a worker that deletes that host's caches, unregisters itself and
+reloads open pages. Otherwise installed games would keep opening their cached
+version.
 
 Browser data on old hosts does not move: unfinished local games, settings,
 unsent local results, online seats and alert sign-ups.

@@ -126,3 +126,9 @@ test("one event stream serves every open game, and waits for a sign-in", async (
   await streams[0].abort();
   await Promise.all(pages.map(page => page.evaluate(() => (window as any).client.destroy())));
 });
+test("a page that hides its address from referrers still has a session", async ({ page, context }) => {
+  await asGuest(context);
+  await page.route(`${site}/skyjo/shared/abc`, route => route.fulfill({ contentType: "text/html", headers: { "Referrer-Policy": "no-referrer" }, body: "<!doctype html><body></body>" }));
+  await openGame(page, "skyjo", { events: false }, "shared/abc");
+  expect((await state(page)).account?.id).toBe("guest-1");
+});
