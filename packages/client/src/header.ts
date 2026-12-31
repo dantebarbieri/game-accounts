@@ -74,6 +74,10 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       this.save.textContent = "Save account";
       this.signIn.className = this.save.className = "primary";
       this.settings.textContent = "Account settings";
+      // A page can change its address without changing the account, and these links return to it.
+      for (const link of [this.signIn, this.save]) {
+        for (const use of ["pointerenter", "pointerdown", "focus", "contextmenu", "click"]) link.addEventListener(use, () => this.updateLinks());
+      }
       this.guest.type = this.signOut.type = this.retry.type = "button";
       this.guest.textContent = "Continue as guest";
       this.signOut.textContent = "Sign out";
@@ -146,6 +150,16 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       }
     }
 
+    private updateLinks() {
+      if (this.accounts) {
+        this.signIn.href = this.accounts.loginUrl("login");
+        this.save.href = this.accounts.loginUrl("upgrade");
+        this.settings.href = this.accounts.settingsUrl();
+      } else {
+        for (const link of [this.signIn, this.save, this.settings]) link.removeAttribute("href");
+      }
+    }
+
     private render() {
       const state = this.accounts?.getState();
       const account = state?.account;
@@ -165,13 +179,7 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
       this.guest.disabled = this.signOut.disabled = !!this.busy;
       this.signOut.textContent = this.busy === "logout" ? "Signing out…" : "Sign out";
       this.retry.hidden = state?.status !== "unavailable";
-      if (this.accounts) {
-        this.signIn.href = this.accounts.loginUrl("login");
-        this.save.href = this.accounts.loginUrl("upgrade");
-        this.settings.href = this.accounts.settingsUrl();
-      } else {
-        for (const link of [this.signIn, this.save, this.settings]) link.removeAttribute("href");
-      }
+      this.updateLinks();
       this.statusLabel.textContent = this.feedback || (state?.status === "unavailable"
         ? "Accounts is unavailable right now. You can still play."
         : state?.status === "connecting" ? "Connecting account…" : "");

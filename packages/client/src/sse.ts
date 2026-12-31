@@ -4,7 +4,7 @@ export async function* readEvents(stream: ReadableStream<Uint8Array>, signal?: A
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "", data: string[] = [], type = "message", id: string | undefined;
-  const abort = () => { void reader.cancel(); };
+  const abort = () => { reader.cancel().catch(() => {}); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     while (!signal?.aborted) {

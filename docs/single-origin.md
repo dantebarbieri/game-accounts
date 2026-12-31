@@ -93,6 +93,9 @@ ratings and friends keep their IDs and are untouched.
 - The service worker is served from and scoped to `/{game}/`. It must only read
   or delete caches with its own game's prefix. `caches.keys()` now lists every
   game's caches.
+- An online game is at `/{game}/rooms/{room_code}`. Turn alerts open that page, or
+  switch to it if it is already showing. Room codes are 1 to 32 letters, digits,
+  `-` or `_`; with any other code the alert opens `/`.
 - Links to shared replays are `/{game}/shared/{token}`. The page's `Link` header
   names `/{game}/api/shared/{token}`. See `docs/replay-links.md`.
 - The manifest `id`, `start_url`, `scope`, icons and shortcuts use `/{game}/`.

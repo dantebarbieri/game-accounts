@@ -1,6 +1,6 @@
 # @danteb/accounts-client
 
-Browser-only, memory-only accounts client, v0.3.0. Importing is SSR-safe;
+Browser-only, memory-only accounts client, v0.3.1. Importing is SSR-safe;
 call `start()` only after mounting. The page must be on the same address as
 Accounts (`docs/single-origin.md`). Local/offline play never requires this client.
 
@@ -57,7 +57,10 @@ are not automatically replayed. Notification registration/subscription retries a
 transient browser failure once and explains denied browser permissions.
 
 `start()` catches connection failures and exposes `status: "unavailable"` and
-an error. Call `start()` again to retry. `getToken` and `api` reject on failure.
+an error. The client then retries by itself, after about two seconds at first and
+at most about once a minute later. Call `start()` again to retry right away; a call
+made while connecting waits for the same attempt. `continueAsGuest()` rejects only
+if no guest was made. `getToken` and `api` reject on failure.
 Existing game sockets and local play should continue. `destroy()` cancels SSE and
 clears tokens.
 
@@ -110,7 +113,8 @@ Unclaimed accounts show an unclaimed label and both authentication choices.
 The links navigate to the accounts pages; the widget does not
 collect passwords, access tokens, or persist account data.
 
-When Accounts is unavailable, **Try again** calls `start()`. Failures produce
+When Accounts is unavailable, the client retries by itself and **Try again** calls
+`start()`. Failures produce
 inline live-status guidance.
 Local play remains the host game's responsibility and should continue.
 

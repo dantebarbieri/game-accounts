@@ -1563,6 +1563,34 @@ async fn invite_alerts_and_turn_reminders_are_separate_choices(db: PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn turn_alerts_carry_the_room_to_open(db: PgPool) {
+    let state = setup(db).await;
+    let players = [account(&state).await, account(&state).await];
+    let local = Uuid::new_v4();
+    let (status, value) = call(
+        http::internal_routes().with_state(state.clone()),
+        "PUT",
+        &format!("/internal/v1/matches/{local}"),
+        open_body(&players),
+        CREDENTIAL,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM matches WHERE local_ref=$1")
+        .bind(local)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let payload = accounts_server::push_delivery::turn_payload(&state.db, "stratego", id, local)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(payload).unwrap(),
+        json!({"game":"stratego","match":local,"kind":"your_turn","room":"TEST"})
+    );
+}
+
 /// Runs the real admin command against this test's database.
 fn admin(db: &PgPool, args: &[&str]) -> std::process::Output {
     let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();

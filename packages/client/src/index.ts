@@ -33,6 +33,9 @@ export interface AccountsOptions {
 /** Everything the accounts service serves is under this path. */
 const BASE = "/accounts";
 const isSignedOut = (error: unknown) => error instanceof AccountsError && error.code === "signed_out";
+/** Spread out, so that pages that failed together do not all retry together. */
+const spread = (ms: number) => ms * (0.75 + Math.random() / 2);
+const RETRY_FIRST = 2000, RETRY_LONGEST = 60_000;
 const delay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   if (signal.aborted) return resolve();
   const timer = setTimeout(finish, ms);
@@ -53,6 +56,9 @@ export class AccountsClient {
   private refreshTimers = new Map<Scope, ReturnType<typeof setTimeout>>();
   private inFlight = new Map<Scope, Promise<string>>();
   private generation = 0;
+  private attempt?: Promise<void>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryWait = RETRY_FIRST;
   private snapshot: AccountState = { status: "idle", account: null, games: [], matchmaking: null };
   constructor(options: AccountsOptions) {
     if (!options?.game) throw new Error("AccountsClient needs the game's id");
@@ -70,16 +76,35 @@ export class AccountsClient {
     this.tokens.clear();
     this.inFlight.clear();
   }
-  private fail = (error: unknown) => {
+  private stopRetrying() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryWait = RETRY_FIRST;
+  }
+  /** However many requests fail, at most one retry is waiting. */
+  private retryLater() {
+    if (this.retryTimer !== undefined) return;
+    const timer = this.retryTimer = setTimeout(async () => {
+      await this.connect(true);
+      if (timer !== this.retryTimer) return;
+      this.retryTimer = undefined;
+      if (this.snapshot.status === "unavailable") this.retryLater();
+    }, spread(this.retryWait));
+    this.retryWait = Math.min(this.retryWait * 2, RETRY_LONGEST);
+  }
+  private fail = (error: unknown, retry = true) => {
+    if (!this.controller) return;
     // Both are handled where the account changed, and neither is an outage.
     if (error instanceof AccountsError && ["signed_out", "session_changed"].includes(error.code)) return;
     this.update({ status: "unavailable", error: accountErrorMessage(error) });
+    if (retry) this.retryLater();
   };
   private async connect(force = false) {
+    const controller = this.controller;
     try {
       await this.getToken("accounts", force);
       await this.resync();
-    } catch (error) { this.fail(error); }
+    } catch (error) { if (controller === this.controller) this.fail(error); }
   }
   private reconnect = () => {
     if (!this.controller) return;
@@ -90,17 +115,24 @@ export class AccountsClient {
   private onFocus = () => { void this.connect(true); };
   /** The back button can restore a page from before a sign-in. */
   private onPageShow = (event: PageTransitionEvent) => { if (event.persisted) this.reconnect(); };
+  /** A worker only knows the address a page was loaded with, so the alerts worker asks for the current one. */
+  private onWorkerMessage = (event: MessageEvent) => {
+    if (event.data?.type === "accounts:where") event.ports[0]?.postMessage(window.location.pathname);
+  };
   /** Finds out who is signed in. It never creates an account. Call it again to retry after `unavailable`. */
-  async start(): Promise<void> {
-    if (this.controller) {
-      if (this.snapshot.status !== "unavailable") return;
-      this.update({ status: "connecting", error: undefined });
-      return this.connect(true);
-    }
-    const controller = this.controller = new AbortController();
+  start(): Promise<void> {
+    if (this.attempt) return this.attempt;
+    if (this.controller && this.snapshot.status !== "unavailable") return Promise.resolve();
+    const attempt = this.attempt = (this.controller ? this.connect(true) : this.begin())
+      .finally(() => { if (this.attempt === attempt) this.attempt = undefined; });
     this.update({ status: "connecting", error: undefined });
+    return attempt;
+  }
+  private async begin() {
+    const controller = this.controller = new AbortController();
     window.addEventListener("focus", this.onFocus);
     window.addEventListener("pageshow", this.onPageShow);
+    navigator.serviceWorker?.addEventListener("message", this.onWorkerMessage);
     if (typeof BroadcastChannel !== "undefined") {
       this.sessionChannel = new BroadcastChannel("accounts-session-invalidated");
       this.sessionChannel.addEventListener("message", this.reconnect);
@@ -155,6 +187,7 @@ export class AccountsClient {
     this.invalidateTokens();
     this.clearTimers();
     this.stream?.abort();
+    this.stopRetrying();
     this.update({ status: "ready", account: null, games: [], matchmaking: null, error: undefined });
   }
   private acceptToken(scope: Scope, result: TokenResponse) {
@@ -163,7 +196,9 @@ export class AccountsClient {
     this.tokens.set(scope, result);
     const switched = previous && previous.id !== result.account.id;
     if (switched) this.stream?.abort();
-    this.update({ account: result.account, status: "ready", error: undefined, ...(switched ? { games: [], matchmaking: null } : {}) });
+    // An outage is over only once the games load too; see `resync`.
+    const working = this.snapshot.status === "unavailable" ? {} : { status: "ready" as const, error: undefined };
+    this.update({ account: result.account, ...working, ...(switched ? { games: [], matchmaking: null } : {}) });
     clearTimeout(this.refreshTimers.get(scope));
     this.refreshTimers.set(scope, setTimeout(() => { void this.getToken(scope, true).catch(this.fail); }, Math.max(1000, result.expires_at * 1000 - Date.now() - 120_000)));
   }
@@ -174,7 +209,8 @@ export class AccountsClient {
     if (!result) throw new AccountsError("invalid_session");
     this.acceptToken("accounts", result);
     this.sessionChannel?.postMessage({ type: "clear" });
-    await this.resync();
+    // The guest exists now, so a failure from here on is an outage, not a failed request.
+    await this.resync().catch(this.fail);
   }
   /** Comes back to the current page afterward. */
   loginUrl(op: "login" | "signup" | "upgrade" = "login"): string {
@@ -225,7 +261,9 @@ export class AccountsClient {
       this.api<{ games: BackendGame[] } | BackendGame[]>("/v1/me/games"), this.api<unknown>("/v1/matchmaking/state")
     ]);
     const active = (Array.isArray(games) ? games : games.games).map(game => ({ ...game, match: game.match ?? game.local_ref ?? game.url }));
-    if (generation === this.generation) this.update({ games: active, matchmaking, status: "ready", error: undefined });
+    if (generation !== this.generation) return;
+    this.stopRetrying();
+    this.update({ games: active, matchmaking, status: "ready", error: undefined });
   }
   /** Resolves when someone signs in, or on abort. */
   private signedIn(signal: AbortSignal) {
@@ -274,9 +312,9 @@ export class AccountsClient {
           } finally { clearTimeout(expiry); signal.removeEventListener("abort", abort); stream.abort(); }
         } catch (error) {
           if (isSignedOut(error)) { await this.signedIn(signal); wait = 1000; continue; }
-          if (!signal.aborted && !stream.signal.aborted) this.fail(error);
+          if (!signal.aborted && !stream.signal.aborted) this.fail(error, false); // This loop is the retry.
         }
-        await delay(wait, signal); wait = Math.min(wait * 2, 30_000);
+        await delay(spread(wait), signal); wait = Math.min(wait * 2, 30_000);
       }
     };
     if (navigator.locks) void navigator.locks.request("accounts-events", { signal }, lead).catch(() => {});
@@ -292,10 +330,13 @@ export class AccountsClient {
   }
   destroy(): void {
     this.controller?.abort(); this.controller = undefined;
+    this.attempt = undefined;
+    this.stopRetrying();
     this.clearTimers();
     this.channel?.close(); this.sessionChannel?.close();
     window.removeEventListener("focus", this.onFocus);
     window.removeEventListener("pageshow", this.onPageShow);
+    navigator.serviceWorker?.removeEventListener("message", this.onWorkerMessage);
     this.invalidateTokens();
     this.update({ status: "idle", account: null, games: [], matchmaking: null });
   }

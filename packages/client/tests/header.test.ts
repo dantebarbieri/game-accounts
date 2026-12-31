@@ -120,6 +120,22 @@ describe("account header", () => {
     expect(second.mock.destroy).not.toHaveBeenCalled();
   });
 
+  it("returns to the page being shown when a link is used, not when it was drawn", () => {
+    const { root, accounts } = mount();
+    let page = "/skyjo/";
+    accounts.mock.loginUrl.mockImplementation((op: string) => `https://accounts.example/login?op=${op}&return_to=${page}`);
+    const uses = ["pointerenter", "pointerdown", "focus", "contextmenu", "click"];
+    for (const [text, op] of [["Sign in", "login"], ["Save account", "upgrade"]]) {
+      const target = link(root, text);
+      target.addEventListener("click", event => event.preventDefault());
+      for (const use of uses) {
+        page = `/skyjo/rooms/${use}`;
+        target.dispatchEvent(new Event(use, { cancelable: true }));
+        expect(target.href, use).toBe(`https://accounts.example/login?op=${op}&return_to=${page}`);
+      }
+    }
+  });
+
   it("retries only from a click while accounts is unavailable", () => {
     const { root, accounts } = mount(client({ status: "unavailable", account: null, error: "private diagnostic" }));
     const retry = button(root, "Try again");

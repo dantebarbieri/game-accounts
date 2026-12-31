@@ -132,3 +132,68 @@ test("a page that hides its address from referrers still has a session", async (
   await openGame(page, "skyjo", { events: false }, "shared/abc");
   expect((await state(page)).account?.id).toBe("guest-1");
 });
+test("ending a real event stream leaves no unhandled error", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  // The mock itself, because an intercepted response cannot stay open.
+  await page.goto(`${backend}/skyjo/`);
+  const first = await page.evaluate(async () => {
+    const { readEvents } = await import(`${location.origin}/accounts/dist/sse.js`);
+    window.addEventListener("unhandledrejection", event => { (window as any).unhandled = String(event.reason); });
+    const abort = new AbortController();
+    const response = await fetch("/accounts/v1/events", { headers: { Authorization: "Bearer test" }, signal: abort.signal });
+    const events = readEvents(response.body, abort.signal);
+    const first = await events.next();
+    const waiting = events.next().catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 50));
+    abort.abort();
+    await waiting;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    return { type: first.value.type, unhandled: (window as any).unhandled };
+  });
+  expect(first).toEqual({ type: "your_turn" });
+  expect(errors).toEqual([]);
+});
+test("sign-in links follow client-side navigation, also when opened in a new tab", async ({ page, context, browserName }) => {
+  await openGame(page, "skyjo", { events: false });
+  const link = page.locator("accounts-header").getByRole("link", { name: "Sign in" });
+  await page.evaluate(() => history.pushState(null, "", "/skyjo/rooms/NEW"));
+  const opened = context.waitForEvent("page");
+  await link.click({ modifiers: ["ControlOrMeta"] });
+  const tab = await opened;
+  // Playwright does not reliably report where a new WebKit tab goes, so there only the link is checked.
+  if (browserName !== "webkit") await tab.waitForURL(/return_to/);
+  const address = browserName === "webkit" ? await link.evaluate((node: HTMLAnchorElement) => node.href) : tab.url();
+  expect(new URL(address).searchParams.get("return_to")).toBe("/skyjo/rooms/NEW");
+});
+test("sign-in links follow client-side navigation from the keyboard", async ({ page }) => {
+  await openGame(page, "skyjo", { events: false });
+  const link = page.locator("accounts-header").getByRole("link", { name: "Sign in" });
+  await page.evaluate(() => history.pushState(null, "", "/skyjo/rooms/KEYS"));
+  await link.focus();
+  expect(await link.evaluate((node: HTMLAnchorElement) => new URL(node.href).searchParams.get("return_to"))).toBe("/skyjo/rooms/KEYS");
+  await page.evaluate(() => history.pushState(null, "", "/skyjo/rooms/LAST"));
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(`${accounts}/login?op=login&return_to=${encodeURIComponent("/skyjo/rooms/LAST")}`);
+});
+test("the alerts worker learns which room a game page is showing now", async ({ context }) => {
+  // The mock itself, because a worker's own requests are not intercepted.
+  const game = await context.newPage(), portal = await context.newPage();
+  await game.goto(`${backend}/skyjo/rooms/OLD`);
+  await game.evaluate(async () => {
+    const { AccountsClient } = await import(`${location.origin}/accounts/dist/index.js`);
+    await new AccountsClient({ game: "skyjo", events: false }).start();
+    history.pushState(null, "", "/skyjo/rooms/NEW");
+  });
+  await portal.goto(`${backend}/stratego/`);
+  const paths = await portal.evaluate(async () => {
+    const registration = await navigator.serviceWorker.register("/test-sw.js");
+    await navigator.serviceWorker.ready;
+    const { port1, port2 } = new MessageChannel();
+    const answer = new Promise<unknown[]>(resolve => { port1.onmessage = event => resolve(event.data); });
+    registration.active!.postMessage("where", [port2]);
+    return answer;
+  });
+  expect(paths).toHaveLength(2);
+  expect(paths).toContain("/skyjo/rooms/NEW");
+});

@@ -6,6 +6,11 @@
   let dialog: HTMLDialogElement;
   let failed = $state(false);
   $effect(() => { if (dialog) { if (open && !dialog.open) dialog.showModal(); else if (!open && dialog.open) dialog.close(); } });
+  /** The page can change its address while this is mounted, and the links return to it. */
+  function current(op?: "login" | "signup" | "upgrade") {
+    const update = (event: Event) => { (event.currentTarget as HTMLAnchorElement).href = client.loginUrl(op); };
+    return { onpointerenter: update, onpointerdown: update, onfocus: update, oncontextmenu: update, onclick: update };
+  }
   async function guest() {
     failed = false;
     try { await client.continueAsGuest(); open = false; } catch { failed = true; }
@@ -13,13 +18,13 @@
 </script>
 <dialog bind:this={dialog} onclose={() => open = false}>
   <h2>One account for all your games</h2>
-  <p><a href={client.loginUrl()} target="_blank" rel="noopener noreferrer">Sign in to your saved account</a></p>
+  <p><a href={client.loginUrl()} {...current()} target="_blank" rel="noopener noreferrer">Sign in to your saved account</a></p>
   {#if $account.account?.kind === "guest"}
     <p>You're playing as the guest {$account.account.name}. Signing in leaves this guest behind. To keep it, save it instead.</p>
-    <p><a href={client.loginUrl("upgrade")} target="_blank" rel="noopener noreferrer">Save this guest account</a></p>
+    <p><a href={client.loginUrl("upgrade")} {...current("upgrade")} target="_blank" rel="noopener noreferrer">Save this guest account</a></p>
   {:else if !$account.account}
     <button onclick={guest}>Continue as guest</button>
-    <p>New here? <a href={client.loginUrl("signup")} target="_blank" rel="noopener noreferrer">Create a new account</a></p>
+    <p>New here? <a href={client.loginUrl("signup")} {...current("signup")} target="_blank" rel="noopener noreferrer">Create a new account</a></p>
   {/if}
   {#if failed}<p role="alert">Could not continue as a guest. Please try again.</p>{/if}
   <button onclick={() => open = false}>Close</button>

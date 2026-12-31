@@ -23,8 +23,8 @@ listener. Internal paths do not.
 |---|---|---|
 | Rust game servers | `game-accounts` | `0.2.0` |
 | Game calibration CLIs | `game-ratings` | `0.1.0` |
-| Browser code | `@danteb/accounts-client` | `0.3.0` |
-| Svelte | `@danteb/accounts-svelte` | `0.2.0` |
+| Browser code | `@danteb/accounts-client` | `0.3.1` |
+| Svelte | `@danteb/accounts-svelte` | `0.2.1` |
 | React | `@danteb/accounts-react` | `0.2.0` |
 
 Pin dependencies to the **full merged commit SHA**, not a moving branch. For Cargo:
@@ -157,8 +157,10 @@ icon, which has its own cookies, so the page explains saving and signing in. The
 handles all games. Endpoint validation is repeated at subscribe and send, with a
 fixed push-host allowlist, public-address filtering, pinned DNS resolution, no
 proxies or redirects, a 10-second timeout, and bounded responses. Payloads contain
-only game, match and notification kind, plus the sender's name for an invite, encrypted with RFC 8291 and signed with
-VAPID. HTTP 404/410 (after its first ten minutes) and five consecutive failures remove
+only game, match and notification kind, plus the room code for a turn or the
+sender's name for an invite, encrypted with RFC 8291 and signed with VAPID. A turn
+alert opens `/{game}/rooms/{room_code}`, or `/` if the room code is missing or not
+letters, digits, `-` and `_`. HTTP 404/410 (after its first ten minutes) and five consecutive failures remove
 the subscription.
 
 Account pages adapt to light/dark mode and mobile screens. Guests save their

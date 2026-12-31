@@ -15,6 +15,10 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/health") return json({ ok: true });
   if (url.pathname === "/reset") { guest = active = maxActive = calls = sseConnections = 0; stale = url.searchParams.has("stale"); return json({ ok: true }); }
   if (url.pathname === "/metrics") return json({ guest, maxActive, calls, sseConnections });
+  // The real alerts worker, asked where the open pages are because a test cannot tap an alert.
+  if (url.pathname === "/test-sw.js") { res.writeHead(200, { "Content-Type": types.js }); return res.end(`importScripts("/sw.js");
+self.addEventListener("message", event => event.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true })
+  .then(open => Promise.all(open.map(pathOf))).then(paths => event.ports[0].postMessage(paths))));`); }
   const [, first] = url.pathname.split("/");
   // The games are other servers. An empty page is enough to run the client in.
   if (isGame(first)) { res.writeHead(200, { "Content-Type": "text/html" }); return res.end("<!doctype html><title>Game</title><body></body>"); }
