@@ -20,6 +20,10 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// How often the event stream is opened again for a full snapshot, in case it
+/// missed that an account was deleted.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(3600);
+
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<EventEnvelope, String>> + Send>>;
 
 #[derive(Debug, Clone)]
@@ -72,6 +76,8 @@ impl HttpTransport {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
+            // The service sends something at least every ten seconds.
+            .read_timeout(Duration::from_secs(45))
             .build()?;
         Ok(Self {
             base: base.trim_end_matches('/').into(),
@@ -897,7 +903,14 @@ impl AccountsClient {
                 match client.transport.events(cursor).await {
                     Ok(mut stream) => {
                         client.resend_turns.notify_one();
-                        while let Some(envelope) = stream.next().await {
+                        let fresh = tokio::time::sleep(SNAPSHOT_EVERY);
+                        tokio::pin!(fresh);
+                        loop {
+                            let envelope = tokio::select! {
+                                next = stream.next() => next,
+                                () = &mut fresh => None,
+                            };
+                            let Some(envelope) = envelope else { break };
                             match envelope {
                                 Ok(envelope) => {
                                     if let Err(error) =
