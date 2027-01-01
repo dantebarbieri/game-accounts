@@ -250,16 +250,21 @@ test("history page renders, filters on the server and links replays", async ({ p
   await page.route(`${accounts}/v1/me`, route => route.fulfill({ json: historyMe }));
   await page.route(`${accounts}/v1/me/history/filters`, route => route.fulfill({ json: {
     games: [{ id: "pandemic", name: "Pandemic", count: 1 }], opponents: [{ id: "b-1", name: "Planner-PA", bot: true, count: 1 }],
+    trends: [{ game: "pandemic", version: "team-v1", ratings: [1510] }],
     difficulties: ["heroic"], bot_strategies: ["Planner"],
     facets: [{ game: "pandemic", key: "difficulty", values: ["heroic", "standard"] }], scores: [{ game: "pandemic", keys: ["cures", "outbreaks"] }]
   } }));
   await page.route(`${accounts}/v1/me/history?*`, route => {
     queries.push(new URL(route.request().url()).search);
-    return route.fulfill({ json: { items: [historyItem], next_cursor: null } });
+    const review = { seat: 0, version: "team-v1", decisions: 21, rating: 1510, lower: 1310, upper: 1710 };
+    return route.fulfill({ json: { items: [{ ...historyItem, review }], next_cursor: null } });
   });
   await page.goto(`${accounts}/history`);
   const entry = page.locator("#history li");
   await expect(entry).toContainText("Pandemic · Loss");
+  await expect(entry).toContainText("Team performance: ~1510 Elo (1310–1710) · 21 decisions");
+  await page.getByText("Private performance trends").click();
+  await expect(page.getByText("Pandemic (team): ~1510 Elo")).toBeVisible();
   await expect(entry).toContainText("vs Planner-PA (heroic)");
   await expect(entry).toContainText("cures 2 · outbreaks 8");
   await expect(entry.getByRole("link", { name: "Watch replay" })).toHaveAttribute("href", `${site}/pandemic/replay/r-1`);

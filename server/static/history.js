@@ -106,6 +106,8 @@ export function renderHistoryItem(item, me) {
         manual ? el("span", { className: "badge", title: "Scored by hand. Not verified or rated.", textContent: "MANUAL" }) : null),
       el("p", { className: "meta", textContent: opponents ? `vs ${opponents}` : "Solo" }),
       el("p", { className: "meta", textContent: bits.join(" · ") }),
+      item.review && el("p", { className: "meta", textContent:
+        `${item.review.version.includes("team") ? "Team performance" : "Performance"}: ~${item.review.rating} Elo (${item.review.lower}–${item.review.upper}) · ${item.review.decisions} ${item.review.decisions === 1 ? "decision" : "decisions"}` }),
       recorder ? el("p", { className: "meta", textContent: recorder }) : null),
     el("div", { className: "replay-actions" }, replayLink(item)));
 }
@@ -145,6 +147,22 @@ function leaveButton(item, li, bearer) {
   return button;
 }
 
+export function renderTrends({ games, trends }) {
+  const section = el("details", {}, el("summary", { textContent: "Private performance trends" }),
+    el("p", { className: "meta", textContent: "Estimates from recent game reviews, including casual and bot games. These averages are independent of your competitive rating and history filters." }));
+  const average = values => Math.round(values.reduce((sum, n) => sum + n, 0) / values.length);
+  for (const { game, version, ratings } of trends) {
+    const name = games.find(g => g.id === game)?.name ?? game;
+    const n = Math.min(10, ratings.length);
+    const current = average(ratings.slice(0, n));
+    const change = ratings.length === 20 ? current - average(ratings.slice(10)) : null;
+    const comparison = change === null ? "" : ` · ${change > 0 ? "+" : ""}${change} vs. previous 10`;
+    section.append(el("p", {}, el("strong", { textContent: `${name}${version.includes("team") ? " (team)" : ""}: ~${current} Elo` }),
+      ` · ${n} recent ${n === 1 ? "review" : "reviews"}${comparison}`));
+  }
+  return section;
+}
+
 export async function mountHistory(bearer, account, shares) {
   const form = document.getElementById("history-filters"), list = document.getElementById("history");
   const more = document.getElementById("history-more"), empty = document.getElementById("history-empty");
@@ -154,6 +172,7 @@ export async function mountHistory(bearer, account, shares) {
     return;
   }
   const filters = await bearer("/v1/me/history/filters");
+  if (filters.trends?.length) form.before(renderTrends(filters));
   const fill = (id, options) => document.getElementById(id).append(...options.map(([value, label]) => new Option(label, value)));
   fill("h-game", filters.games.map(g => [g.id, `${g.name} (${g.count})`]));
   fill("h-opponent", filters.opponents.map(o => [o.id, `${o.name}${o.bot ? " · bot" : ""} (${o.count})`]));

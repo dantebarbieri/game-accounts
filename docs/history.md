@@ -26,6 +26,25 @@ Status: contract v1 (`HistoryReport.schema = 1`), crate `game-accounts` 0.2.0,
   - A Pandemic host returning to the lobby mid-game is a team `loss` with
     every seat `end: forfeit` (as ratings already treat it).
 
+## Private performance estimates
+
+After analyzing the signed-in player's completed game or private replay, use
+`client.api('/v1/me/reviews/{game}/{local_ref}', {method:'PUT', body:JSON.stringify(review)})`.
+Example: `{"seat":0,"version":"v1","decisions":22,"rating":1650,"lower":1480,"upper":1820}`.
+Use the history seat index, a positive decision count and integer Elo estimates.
+Version identifies a comparable analyzer and calibration (1–64 ASCII letters,
+digits, periods, hyphens or underscores; include `team` for team estimates).
+Skip shared views and estimates with insufficient evidence. Saving is best effort:
+the response is `{}` or 404 if the caller's final report isn't available for that
+seat yet. Opening the private review again can safely repeat the write.
+
+The unverified browser summary replaces the caller's own `review` on that history
+entry. It appears in private list, detail and export responses and disappears with
+the entry. It never enters matchmaking, official ratings or shared scorecards.
+Filters return `trends` with up to 20 recent estimates per game, newest first,
+restricted to the analyzer version of the most recently played reviewed game.
+The page averages up to ten and compares two complete groups of ten when available.
+
 ## Internal API (game server to Accounts)
 
 `PUT /internal/v1/history/{local_ref}` on the internal listener, with the

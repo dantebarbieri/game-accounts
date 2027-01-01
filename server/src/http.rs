@@ -59,6 +59,10 @@ pub fn public_routes() -> Router<AppState> {
         .route("/v1/me/export", get(crate::social::export))
         .route("/v1/me/activity", get(crate::history::feed))
         .route("/v1/me/history", get(crate::history::list))
+        .route(
+            "/v1/me/reviews/{game}/{local}",
+            put(crate::history::save_review),
+        )
         .route("/v1/me/history/filters", get(crate::history::filters))
         .route(
             "/v1/me/history/{id}",
