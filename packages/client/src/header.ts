@@ -40,16 +40,17 @@ export function registerAccountHeader(tagName = "accounts-header"): CustomElemen
         :host { display: block; color-scheme: light dark; font: 400 .875rem/1.4 system-ui, sans-serif;
           color: #172033; --account-header-surface: #f3f5f8; --account-header-accent: #174eae; }
         [hidden] { display: none !important; }
-        section { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem;
-          padding: .5rem .75rem; border-radius: .5rem; background: var(--account-header-surface); }
+        section { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem;
+          padding: .25rem .75rem; border-radius: .5rem; background: var(--account-header-surface); }
         .avatar { font-size: 1.65rem; }
         .identity { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
         .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .kind { font-size: .75rem; }
-        nav { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
-        a, button { font: inherit; color: var(--account-header-accent); }
+        nav { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+        a, button { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+          min-height: 44px; font: inherit; color: var(--account-header-accent); }
         a { text-underline-offset: .15em; }
-        button, .primary { display: inline-block; padding: .4rem .65rem; border: 1px solid currentColor;
+        button, .primary { padding: .4rem .65rem; border: 1px solid currentColor;
           border-radius: .35rem; background: transparent; cursor: pointer; text-decoration: none; }
         button:disabled { cursor: wait; opacity: .65; }
         a:focus-visible, button:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
