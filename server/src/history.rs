@@ -618,7 +618,7 @@ pub async fn list(
         _ => return Err(ApiError::bad("invalid_sort")),
     };
     let mut q: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT e.history_id,e.game_id,e.ended_at,e.result,e.end_kind,e.place,e.score,e.scores,e.rated,e.duration_secs,e.has_bot,e.facets,e.seat,h.local_ref,h.variant,h.score_order,h.replay,h.end_kind AS game_end,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS} FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=e.game_id {RECORDER} WHERE e.account_id=",
+        "SELECT e.history_id,e.game_id,e.ended_at,e.result,e.end_kind,e.place,e.score,e.scores,e.rated,e.duration_secs,e.has_bot,e.facets,e.seat,e.review,h.local_ref,h.variant,h.score_order,h.replay,h.end_kind AS game_end,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS} FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=e.game_id {RECORDER} WHERE e.account_id=",
         player_names()
     ));
     q.push_bind(me);
@@ -796,6 +796,7 @@ pub async fn list(
             let replay: Value = r.get("replay");
             json!({
                 "id": r.get::<Uuid,_>("history_id"), "game": r.get::<String,_>("game_id"),
+                "review": r.get::<Option<Value>,_>("review"),
                 "game_name": r.get::<String,_>("display_name"), "local_ref": local,
                 "ended_at": r.get::<DateTime<Utc>,_>("ended_at"), "result": r.get::<String,_>("result"),
                 "end": r.get::<String,_>("end_kind"), "game_end": r.get::<String,_>("game_end"),
@@ -822,13 +823,14 @@ pub async fn detail(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let me = crate::social::actor(&state, &headers).await?;
-    let r = sqlx::query(&format!("SELECT h.*,e.seat,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS},m.record AS manual_record FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=h.game_id {RECORDER} WHERE e.account_id=$1 AND e.history_id=$2", player_names()))
+    let r = sqlx::query(&format!("SELECT h.*,e.seat,e.review,g.display_name,g.origin,{} AS players,{RECORDER_COLUMNS},m.record AS manual_record FROM history_entries e JOIN history_games h ON h.id=e.history_id JOIN games g ON g.id=h.game_id {RECORDER} WHERE e.account_id=$1 AND e.history_id=$2", player_names()))
         .bind(me).bind(id).fetch_optional(&state.db).await?.ok_or_else(ApiError::not_found)?;
     let local: Uuid = r.get("local_ref");
     let replay: Value = r.get("replay");
     Ok(Json(json!({
         "id": id, "game": r.get::<String,_>("game_id"), "game_name": r.get::<String,_>("display_name"),
         "local_ref": local, "started_at": r.get::<Option<DateTime<Utc>>,_>("started_at"),
+        "review": r.get::<Option<Value>,_>("review"),
         "ended_at": r.get::<DateTime<Utc>,_>("ended_at"), "duration_secs": r.get::<i64,_>("duration_secs"),
         "moves": r.get::<i64,_>("moves"), "end": r.get::<String,_>("end_kind"), "rated": r.get::<bool,_>("rated"),
         "pool": r.get::<String,_>("pool"), "variant": r.get::<String,_>("variant"),
@@ -843,6 +845,56 @@ pub async fn detail(
             "players": record.get("players"), "rounds": record.get("rounds"), "details": record.get("details"),
         })),
     })))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    seat: i32,
+    version: String,
+    decisions: i32,
+    rating: i32,
+    lower: i32,
+    upper: i32,
+}
+
+/// Private, unverified browser estimates. One per saved seat, including bots' opponents.
+pub async fn save_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((game, local)): Path<(String, Uuid)>,
+    Json(review): Json<Review>,
+) -> ApiResult<Json<Value>> {
+    let me = crate::social::actor(&state, &headers).await?;
+    if !(1..=64).contains(&review.version.len())
+        || !review
+            .version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || !(1..=1_000_000).contains(&review.decisions)
+        || review.lower < -10000
+        || review.upper > 10000
+        || !(review.lower..=review.upper).contains(&review.rating)
+    {
+        return Err(ApiError::bad("invalid_review"));
+    }
+    let updated = sqlx::query(
+        "UPDATE history_entries e SET review=$5 FROM history_games h
+         WHERE e.history_id=h.id AND e.account_id=$1 AND h.game_id=$2 AND h.local_ref=$3
+           AND e.seat=$4 AND h.source='report' AND h.end_kind='completed'
+           AND e.end_kind IN ('completed','opponent_forfeit')",
+    )
+    .bind(me)
+    .bind(game)
+    .bind(local)
+    .bind(review.seat)
+    .bind(json!(review))
+    .execute(&state.db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found());
+    }
+    Ok(Json(json!({})))
 }
 
 /// `GET /v1/me/history/filters`: values present in the caller's own history.
@@ -860,8 +912,24 @@ pub async fn filters(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
         .bind(me).fetch_all(&state.db).await?;
     let scores: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',e.game_id,'keys',jsonb_agg(DISTINCT s.key)) FROM history_entries e CROSS JOIN LATERAL jsonb_object_keys(e.scores) s(key) WHERE e.account_id=$1 GROUP BY e.game_id")
         .bind(me).fetch_all(&state.db).await?;
+    // Compare equal windows of up to ten games, keeping analyzer scales separate.
+    let trends: Vec<Value> = sqlx::query_scalar(
+        "WITH recent AS (
+            SELECT game_id, review, row_number() OVER w AS n,
+                   first_value(review->>'version') OVER w AS version
+            FROM history_entries WHERE account_id=$1 AND review IS NOT NULL
+            WINDOW w AS (PARTITION BY game_id ORDER BY ended_at DESC, history_id DESC)
+         ), samples AS (
+            SELECT game_id, version, array_agg((review->>'rating')::int ORDER BY n) AS ratings
+            FROM recent WHERE n <= 20 AND review->>'version'=version GROUP BY game_id,version
+         ) SELECT jsonb_build_object('game',game_id,'version',version,'ratings',ratings)
+           FROM samples ORDER BY game_id",
+    )
+    .bind(me)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(
-        json!({"games":games,"opponents":opponents,"difficulties":difficulties,"bot_strategies":strategies,"facets":facets,"scores":scores}),
+        json!({"games":games,"opponents":opponents,"difficulties":difficulties,"bot_strategies":strategies,"facets":facets,"scores":scores,"trends":trends}),
     ))
 }
 
@@ -900,7 +968,7 @@ pub async fn feed(
 }
 
 pub async fn export(conn: &mut PgConnection, me: Uuid) -> ApiResult<(Value, Value)> {
-    let history: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',h.game_id,'local_ref',h.local_ref,'ended_at',h.ended_at,'result',e.result,'end',e.end_kind,'place',e.place,'score',e.score,'scores',e.scores,'rated',e.rated,'metadata',h.metadata,'source',h.source) FROM history_entries e JOIN history_games h ON h.id=e.history_id WHERE e.account_id=$1 ORDER BY e.ended_at")
+    let history: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',h.game_id,'local_ref',h.local_ref,'ended_at',h.ended_at,'result',e.result,'end',e.end_kind,'place',e.place,'score',e.score,'scores',e.scores,'rated',e.rated,'metadata',h.metadata,'source',h.source,'review',e.review) FROM history_entries e JOIN history_games h ON h.id=e.history_id WHERE e.account_id=$1 ORDER BY e.ended_at")
         .bind(me).fetch_all(&mut *conn).await?;
     let activity: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'other_account',other_account,'game',game_id,'payload',payload,'created_at',created_at) FROM activity WHERE account_id=$1 ORDER BY id")
         .bind(me).fetch_all(&mut *conn).await?;

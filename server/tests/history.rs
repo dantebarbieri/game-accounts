@@ -182,6 +182,67 @@ async fn list(state: &AppState, token: &str, query: &str) -> Value {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn private_reviews_are_seat_scoped_and_do_not_rate_games(db: PgPool) {
+    let state = setup(db).await;
+    let a = account(&state, "full").await;
+    let b = account(&state, "full").await;
+    let alice = bearer(&state, a).await;
+    let bob = bearer(&state, b).await;
+    let mut review =
+        json!({"seat":0,"version":"v1","decisions":16,"lower":1200,"rating":1400,"upper":1600});
+    for i in 0..3 {
+        let local = Uuid::new_v4();
+        let body = report(
+            vec![
+                seat(0, Some(a), "full", "win"),
+                seat(1, Some(b), "full", "loss"),
+            ],
+            &format!("2026-01-01T00:1{i}:00Z"),
+        );
+        assert_eq!(
+            put(&state, STRATEGO, local, body).await.1["status"],
+            "stored"
+        );
+        let path = format!("/v1/me/reviews/stratego/{local}");
+        review["version"] = json!(if i == 0 { "v0" } else { "v1" });
+        review["rating"] = json!(1400 + i);
+        let mut bad = review.clone();
+        bad["upper"] = json!(1100);
+        assert_eq!(
+            call(&state, "PUT", &path, Some(bad), &alice).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&state, "PUT", &path, Some(review.clone()), &bob)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                call(&state, "PUT", &path, Some(review.clone()), &alice)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+    }
+    let items = list(&state, &alice, "").await;
+    assert_eq!(items["items"][0]["review"], review);
+    assert_eq!(items["items"][0]["rated"], false);
+    assert!(list(&state, &bob, "").await["items"][0]["review"].is_null());
+    let filters = "/v1/me/history/filters";
+    assert_eq!(
+        call(&state, "GET", filters, None, &alice).await.1["trends"],
+        json!([{"game":"stratego","version":"v1","ratings":[1402,1401]}])
+    );
+    assert_eq!(
+        call(&state, "GET", filters, None, &bob).await.1["trends"],
+        json!([])
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn reports_are_idempotent_conflict_safe_and_credential_scoped(db: PgPool) {
     let state = setup(db).await;
     let a = account(&state, "full").await;

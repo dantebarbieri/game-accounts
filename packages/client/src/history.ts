@@ -6,7 +6,11 @@ export interface HistoryPlayer {
   end: HistorySeatEnd; score: number | null; scores: Record<string, number>; side: string | null;
 }
 export interface HistoryReplay { available: boolean | null; format?: number | null; sha256?: string | null; bytes?: number | null }
+export interface PerformanceReview {
+  seat: number; version: string; decisions: number; rating: number; lower: number; upper: number;
+}
 export interface HistoryItem {
+  review?: PerformanceReview | null;
   id: string; game: string; game_name: string; local_ref: string; ended_at: string;
   result: HistoryResult; end: HistorySeatEnd; game_end: "completed" | "abandoned";
   place: number | null; score: number | null; scores: Record<string, number>; score_order: "asc" | "desc" | null;
@@ -40,6 +44,7 @@ export interface HistoryFilter {
   sort?: "ended_at" | "duration" | "score"; order?: "asc" | "desc"; limit?: number; cursor?: string;
 }
 export interface HistoryFilters {
+  trends?: { game: string; version: string; ratings: number[] }[];
   games: { id: string; name: string; count: number }[];
   opponents: { id: string; name: string; bot: boolean; count: number }[];
   difficulties: string[]; bot_strategies: string[];

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The accounts page module is plain JavaScript.
-import { activityText, historyParams, renderHistoryItem } from "../../../server/static/history.js";
+import { activityText, historyParams, renderHistoryItem, renderTrends } from "../../../server/static/history.js";
 
 const item = (over: Record<string, unknown> = {}) => ({
   id: "h1", game: "skyjo", game_name: "Skyjo", local_ref: "r1", ended_at: "2026-02-01T12:00:00Z",
@@ -16,6 +16,14 @@ const item = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("accounts history page", () => {
+  it("shows a private range and compares only complete ten-game windows", () => {
+    const review = { version: "v1", decisions: 12, rating: 1450, lower: 1300, upper: 1600 };
+    expect(renderHistoryItem(item({ review })).textContent).toContain("~1450 Elo (1300–1600) · 12 decisions");
+    const text = (ratings: number[]) => renderTrends({ games: [], trends: [{ game: "Skyjo", version: "v1", ratings }] }).textContent;
+    expect(text([1400, 1500])).toContain("~1450 Elo · 2 recent reviews");
+    expect(text(Array(19).fill(1400))).not.toContain("previous");
+    expect(text([...Array(10).fill(1500), ...Array(10).fill(1400)])).toContain("+100 vs. previous 10");
+  });
   it("describes activity without telling requesters about declines", () => {
     expect(activityText({ kind: "friend_declined", other: { id: "x", name: "Ann" }, payload: {} })).toBe("You declined Ann's friend request.");
     expect(activityText({ kind: "friend_accepted", other: { id: "x", name: "Ann" }, payload: { by: "x" } })).toBe("Ann accepted your friend request.");
