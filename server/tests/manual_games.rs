@@ -28,6 +28,7 @@ async fn setup(db: PgPool) -> AppState {
         ("flip7", "Flip 7"),
         ("fivecrowns", "Five Crowns"),
         ("stratego", "Stratego"),
+        ("rage", "Rage"),
     ] {
         sqlx::query(
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$2,$3,$4)",
@@ -648,4 +649,240 @@ async fn verified_history_reports_cannot_touch_manual_games(db: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// A game Ada recorded from seat s1, and its history id.
+async fn recorded(state: &AppState, token: &str, game: Value) -> String {
+    let (status, saved) = call(
+        state,
+        "POST",
+        "/v1/me/manual-games",
+        Some(json!({"game":game,"recorder_seat":"s1"})),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    saved["game"]["id"].as_str().unwrap().to_owned()
+}
+async fn open(state: &AppState, url: &str) -> (StatusCode, Value) {
+    let (_, token) = url.split_once('#').unwrap();
+    // Signed out: the token alone opens it.
+    call(
+        state,
+        "POST",
+        "/v1/manual-shares/open",
+        Some(json!({ "token": token })),
+        "",
+    )
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
+    let state = setup(db).await;
+    let ada = account(&state, "full").await;
+    let token = bearer(&state, ada).await;
+    let stranger = bearer(&state, account(&state, "full").await).await;
+    let id = Uuid::new_v4();
+    let mut game = sheet("flip7", id, &[[100, 0, 50], [120, 60, 0]]);
+    game["note"] = json!("Secret");
+    game["details"] = json!({"rules":"aunt_janet","fast":true,"place":"Secret cabin"});
+    game["rounds"][0]["note"] = json!("Secret");
+    game["rounds"][0]["wentOut"] = json!("Secret");
+    game["rounds"][0]["entries"] = json!({"s2":{"points":3,"bust":true,"frozen":false,"flip7":"Secret","by":"Secret"},"Secret":{"bust":true}});
+    let history_id = recorded(&state, &token, game.clone()).await;
+    let path = format!("/v1/me/history/{history_id}/share");
+
+    let item = history(&state, &token, "").await["items"][0].clone();
+    assert_eq!(
+        item["scorecard_url"],
+        json!(format!(
+            "https://games.example.test/flip7/scorecard/history/{history_id}"
+        ))
+    );
+    assert_eq!(item["scorecard_shared"], false);
+    for method in ["GET", "POST"] {
+        let body = (method == "POST").then(|| json!({"kind":"view"}));
+        let (status, _) = call(&state, method, &path, body, &stranger).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    let (_, off) = call(&state, "GET", &path, None, &token).await;
+    assert_eq!(off["url"], Value::Null);
+    assert_eq!(off["claim"]["open_seats"], json!(["Bo", "Cy"]));
+    let view = json!({"kind":"view"});
+    let (_, on) = call(&state, "POST", &path, Some(view.clone()), &token).await;
+    let url = on["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("https://games.example.test/flip7/scorecard/shared#"));
+    // The link stays the same while it is on.
+    let (_, again) = call(&state, "POST", &path, Some(view.clone()), &token).await;
+    assert_eq!(again["url"], json!(url));
+    assert_eq!(
+        history(&state, &token, "").await["items"][0]["scorecard_shared"],
+        true
+    );
+
+    let (status, shared) = open(&state, &url).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_eq!(shared["shared_by"]["seat_id"], "s1");
+    assert_eq!(
+        shared["manual"]["players"][0]["name"],
+        shared["shared_by"]["name"]
+    );
+    assert_eq!(shared["manual"]["players"][1]["name"], "Player 2");
+    assert_eq!(shared["manual"]["rounds"][0]["scores"]["s1"], 100);
+    assert_eq!(
+        shared["manual"]["rounds"][0]["entries"],
+        json!({"s2":{"points":3,"bust":true,"frozen":false}})
+    );
+    assert_eq!(
+        shared["manual"]["details"],
+        json!({"rules":"aunt_janet","fast":true})
+    );
+    let text = shared.to_string();
+    for hidden in [
+        "Secret",
+        "Ada",
+        "Bo",
+        "Cy",
+        &ada.to_string(),
+        &id.to_string(),
+        &history_id,
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    // It is no claim link.
+    let (_, secret) = url.split_once('#').unwrap();
+    let (status, _) = call(
+        &state,
+        "POST",
+        "/v1/manual-claims/check",
+        Some(json!({ "token": secret })),
+        &stranger,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Stopped for good: sharing again makes another link.
+    let (_, off) = call(&state, "DELETE", &format!("{path}?kind=view"), None, &token).await;
+    assert_eq!(off["url"], Value::Null);
+    assert_eq!(open(&state, &url).await.1["error"], "share_link_invalid");
+    let (_, on) = call(&state, "POST", &path, Some(view), &token).await;
+    let next = on["url"].as_str().unwrap().to_owned();
+    assert_ne!(next, url);
+    assert_eq!(open(&state, &next).await.0, StatusCode::OK);
+    sqlx::query("UPDATE accounts SET status='suspended' WHERE id=$1")
+        .bind(ada)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(open(&state, &next).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_claim_link_lets_each_player_pick_a_seat(db: PgPool) {
+    let state = setup(db).await;
+    let ada = bearer(&state, account(&state, "full").await).await;
+    let id = Uuid::new_v4();
+    let history_id = recorded(&state, &ada, sheet("skyjo", id, &[[10, 5, 7]])).await;
+    // Skyjo has no page for it yet.
+    assert!(history(&state, &ada, "").await["items"][0]["scorecard_url"].is_null());
+    let path = format!("/v1/me/history/{history_id}/share");
+    let claim = json!({"kind":"claim"});
+    let (_, first) = call(&state, "POST", &path, Some(claim.clone()), &ada).await;
+    let old = token_of(first["claim"]["url"].as_str().unwrap());
+    assert_eq!(first["url"], Value::Null);
+    let (_, second) = call(&state, "POST", &path, Some(claim.clone()), &ada).await;
+    let token = token_of(second["claim"]["url"].as_str().unwrap());
+    // Only the answer that makes the link has it.
+    let (_, now) = call(&state, "GET", &path, None, &ada).await;
+    assert_eq!(now["claim"]["url"], Value::Null);
+    assert!(now["claim"]["expires_at"].is_string());
+
+    let bo = bearer(&state, account(&state, "full").await).await;
+    let cy = bearer(&state, account(&state, "full").await).await;
+    let dee = bearer(&state, account(&state, "full").await).await;
+    let ask = async |what: &str, body: Value, who: &str| {
+        call(
+            &state,
+            "POST",
+            &format!("/v1/manual-claims/{what}"),
+            Some(body),
+            who,
+        )
+        .await
+    };
+    let (status, _) = ask("check", json!({ "token": old }), &bo).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, offer) = ask("check", json!({ "token": token }), &bo).await;
+    assert_eq!(offer["seat_id"], Value::Null);
+    assert_eq!(offer["can_claim"], true);
+    for (seat, code) in [
+        (Value::Null, "invalid_seat"),
+        (json!("s9"), "invalid_seat"),
+        (json!("s1"), "seat_claimed"),
+    ] {
+        let (_, body) = ask("claim", json!({"token":token,"seat":seat}), &bo).await;
+        assert_eq!(body["error"], code);
+    }
+    let (status, _) = ask("claim", json!({"token":token,"seat":"s2"}), &bo).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = ask("claim", json!({"token":token,"seat":"s2"}), &cy).await;
+    assert_eq!(body["error"], "seat_claimed");
+    let (_, body) = ask("claim", json!({"token":token,"seat":"s3"}), &bo).await;
+    assert_eq!(body["error"], "already_in_game");
+
+    // A link for one seat is used up when that seat is taken through the other.
+    let (_, links) = call(
+        &state,
+        "POST",
+        &format!("/v1/me/manual-games/{id}/claim-links"),
+        Some(json!({"seats":["s3"]})),
+        &ada,
+    )
+    .await;
+    let single = token_of(links["links"][0]["url"].as_str().unwrap());
+    let (status, _) = ask("claim", json!({"token":token,"seat":"s3"}), &cy).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = ask("check", json!({ "token": single }), &dee).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, offer) = ask("check", json!({ "token": token }), &dee).await;
+    assert_eq!(offer["reason"], "all_seats_claimed");
+
+    // A player who claimed can show the game, but not hand out seats.
+    let (_, theirs) = call(&state, "GET", &path, None, &bo).await;
+    assert_eq!(theirs["claim"], Value::Null);
+    let (status, _) = call(&state, "POST", &path, Some(claim), &bo).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, shared) = call(&state, "POST", &path, Some(json!({"kind":"view"})), &bo).await;
+    let url = shared["url"].as_str().unwrap().to_owned();
+    assert_eq!(open(&state, &url).await.1["shared_by"]["seat_id"], "s2");
+    // The link ends with their place in the game.
+    call(
+        &state,
+        "DELETE",
+        &format!("/v1/me/history/{history_id}"),
+        None,
+        &bo,
+    )
+    .await;
+    assert_eq!(open(&state, &url).await.0, StatusCode::NOT_FOUND);
+
+    let (_, off) = call(&state, "DELETE", &format!("{path}?kind=claim"), None, &ada).await;
+    assert_eq!(off["claim"]["expires_at"], Value::Null);
+    let (status, _) = ask("check", json!({ "token": token }), &dee).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rage_is_scored_by_hand_too_and_the_highest_total_wins(db: PgPool) {
+    let state = setup(db).await;
+    let token = bearer(&state, account(&state, "full").await).await;
+    let mut game = sheet("rage", Uuid::new_v4(), &[[11, -5, 20], [-3, 10, 1]]);
+    game["details"] = json!({"scoring":"classic"});
+    let id = recorded(&state, &token, game).await;
+    let (_, detail) = call(&state, "GET", &format!("/v1/me/history/{id}"), None, &token).await;
+    assert_eq!(detail["score_order"], "desc");
+    assert_eq!(detail["players"][2]["place"], 1);
+    assert_eq!(detail["manual"]["details"]["scoring"], "classic");
 }

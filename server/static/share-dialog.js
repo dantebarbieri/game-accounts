@@ -8,7 +8,7 @@ const revealed = (game) => game === "flip7"
 const SIGNED_OUT = "You are not signed in anymore. Sign in again to share this game.";
 const codeOf = (error) => error?.code;
 /** Colors come from `--share-*` on the page, for games with their own dark theme. */
-const STYLE = `
+export const STYLE = `
   :host { --surface: var(--share-surface, #fff); --text: var(--share-text, #172033); --muted: var(--share-muted, #53647d);
     --line: var(--share-line, #c3cddb); --accent: var(--share-accent, #174eae); --on-accent: var(--share-on-accent, #fff);
     --error: var(--share-error, #a52735); }
@@ -40,6 +40,11 @@ const STYLE = `
   .stop { margin-top: 1rem; padding-top: .25rem; border-top: 1px solid var(--line); }
   .stop p { color: var(--muted); font-size: .875rem; }
   .stop button { margin-top: .75rem; }
+  section { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+  section > p { margin-top: .375rem; font-size: .9rem; }
+  .note { color: var(--muted); }
+  .note:empty { display: none; }
+  h3 { margin: 0; font-size: 1rem; }
   [role=status], [role=alert] { font-size: .9rem; }
   :is([role=status], [role=alert]):empty { margin: 0; }
   [role=alert] { color: var(--error); }
@@ -185,8 +190,15 @@ export function openShareDialog(options) {
                 (link === undefined ? heading : link ? method === "DELETE" ? stop : sheet ? sendButton : copyButton : start).focus();
         }
     };
+    const closed = showShareDialog(dialog, options.opener).then(() => { request++; });
+    render();
+    void check();
+    return closed;
+}
+/** Shows a dialog above the page, apart from its styles and shortcuts. Resolves once it is closed. */
+export function showShareDialog(dialog, opener) {
     const host = document.createElement("div");
-    host.attachShadow({ mode: "open" }).append(make("style", { textContent: STYLE }), dialog);
+    host.attachShadow({ mode: "open" }).append(Object.assign(document.createElement("style"), { textContent: STYLE }), dialog);
     document.body.append(host);
     // A click on the dialog itself, and not on something in it, is on its padding or outside.
     dialog.addEventListener("click", event => {
@@ -208,16 +220,13 @@ export function openShareDialog(options) {
         window.addEventListener(key, keep, true);
     return new Promise(resolve => {
         dialog.addEventListener("close", () => {
-            request++;
             window.removeEventListener("popstate", leave);
             for (const key of keys)
                 window.removeEventListener(key, keep, true);
             host.remove();
-            options.opener?.focus();
+            opener?.focus();
             resolve();
         });
-        render();
         dialog.showModal();
-        void check();
     });
 }

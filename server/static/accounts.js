@@ -58,7 +58,7 @@ async function gameToken(game, force = false) {
   gameTokens.set(game, result);
   return result.access_token;
 }
-const shares = createShares(gameToken);
+const shares = createShares(gameToken, bearer);
 function action(selector, callback) {
   document.querySelectorAll(selector).forEach(button => button.addEventListener("click", async event => {
     event.preventDefault(); button.disabled = true; tell("");
@@ -352,20 +352,29 @@ async function loadManualClaim() {
     throw error;
   }
   const mine = offer.players.find(p => p.seat_id === offer.seat_id);
-  title.textContent = `Were you ${mine?.name ?? "this player"}?`;
+  // A link to the whole game has no seat of its own.
+  const pick = !offer.seat_id;
+  title.textContent = pick ? "Which player were you?" : `Were you ${mine?.name ?? "this player"}?`;
   document.getElementById("manual-game-title").textContent = `${offer.game_name} · ${new Date(offer.ended_at).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
   document.getElementById("manual-recorded").textContent = `Recorded by ${offer.recorded_by.name} · ${offer.rounds} ${offer.rounds === 1 ? "round" : "rounds"}${offer.score_order === "asc" ? " · lower is better" : ""}`;
-  const list = document.getElementById("manual-players");
+  const list = document.getElementById("manual-players"), button = document.getElementById("manual-claim");
+  const choose = player => { button.textContent = `I was ${player.name}: add it to my history`; button.disabled = false; };
   list.replaceChildren(...[...offer.players].sort((a, b) => a.place - b.place).map(p => {
-    const li = document.createElement("li"), name = document.createElement("span"), total = document.createElement("strong");
+    const li = document.createElement("li"), total = document.createElement("strong");
+    const open = pick && offer.can_claim && !p.claimed, name = document.createElement(open ? "label" : "span");
     name.textContent = `${p.place}. ${p.name}${p.seat_id === offer.seat_id ? " (this link)" : p.claimed ? " · claimed" : ""}`;
     total.textContent = String(p.total);
     if (p.seat_id === offer.seat_id) li.className = "current";
+    if (open) {
+      const radio = Object.assign(document.createElement("input"), { type: "radio", name: "manual-seat", value: p.seat_id });
+      radio.addEventListener("change", () => choose(p));
+      name.prepend(radio);
+    }
     li.append(name, total);
     return li;
   }));
   document.getElementById("manual-game").hidden = false;
-  const reason = document.getElementById("manual-reason"), button = document.getElementById("manual-claim");
+  const reason = document.getElementById("manual-reason");
   if (offer.reason === "full_account_required") {
     reason.textContent = `You are playing as the guest ${currentAccount.name}. Save it as an account first, then open this page again.`;
     reason.append(" ", Object.assign(document.createElement("a"), { className: "text-link", href: "/accounts/login?op=upgrade&return_to=%2Faccounts%2Fmanual%2Fclaim", textContent: "Save your account" }));
@@ -377,11 +386,21 @@ async function loadManualClaim() {
     reason.hidden = false;
     return;
   }
-  button.textContent = `I was ${mine?.name ?? "this player"}: add it to my history`;
+  if (offer.reason === "all_seats_claimed") {
+    reason.textContent = "Every seat in this game is already claimed. If one of them is yours, ask whoever kept score.";
+    reason.hidden = false;
+    return;
+  }
+  if (pick) { button.textContent = "Pick your name first"; button.disabled = true; }
+  else choose(mine ?? { name: "this player" });
   button.hidden = false;
 }
 action("#manual-claim", async button => {
-  await bearer("/v1/manual-claims/claim", { token: sessionStorage.getItem(MANUAL_KEY) }, "POST");
+  const seat = document.querySelector("input[name=manual-seat]:checked");
+  try { await bearer("/v1/manual-claims/claim", { token: sessionStorage.getItem(MANUAL_KEY), ...(seat ? { seat: seat.value } : {}) }, "POST"); }
+  // Someone else was faster: show who is left.
+  catch (error) { if (error.code === "seat_claimed") await loadManualClaim(); throw error; }
+  document.querySelectorAll("input[name=manual-seat]").forEach(input => { input.disabled = true; });
   sessionStorage.removeItem(MANUAL_KEY);
   button.hidden = true;
   document.getElementById("manual-title").textContent = "Added to your history";

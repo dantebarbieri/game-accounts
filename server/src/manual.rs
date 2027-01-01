@@ -8,8 +8,9 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, RawQuery, State},
+    extract::{Path, Query, RawQuery, State},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
@@ -37,6 +38,7 @@ pub fn manual_game(id: &str) -> Option<(&'static str, &'static str)> {
         "skyjo" => Some(("skyjo", "asc")),
         "fivecrowns" | "five-crowns" => Some(("fivecrowns", "asc")),
         "flip7" => Some(("flip7", "desc")),
+        "rage" => Some(("rage", "desc")),
         _ => None,
     }
 }
@@ -290,6 +292,9 @@ async fn rebuild(conn: &mut PgConnection, id: Uuid) -> ApiResult<()> {
     let accounts = links.values().copied().collect::<Vec<_>>();
     sqlx::query("DELETE FROM activity WHERE history_id=$1 AND kind='game_finished' AND NOT account_id=ANY($2)")
         .bind(id).bind(&accounts).execute(&mut *conn).await?;
+    // Someone who is no longer in the game no longer shares it.
+    sqlx::query("DELETE FROM manual_shares WHERE history_id=$1 AND NOT account_id=ANY($2) AND account_id<>$3")
+        .bind(id).bind(&accounts).bind(row.get::<Uuid, _>("recorder")).execute(&mut *conn).await?;
     Ok(())
 }
 
@@ -731,10 +736,14 @@ pub async fn release_seat(
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     token: String,
+    /// Which seat to take, for a link to the whole game.
+    #[serde(default)]
+    seat: Option<String>,
 }
 
-/// The seat a link offers, locked for the rest of the transaction.
-async fn find(conn: &mut PgConnection, me: Uuid, token: &str) -> ApiResult<(Uuid, String)> {
+/// The game a link offers, locked for the rest of the transaction, and its seat.
+/// A link to the whole game has no seat: the player picks one.
+async fn find(conn: &mut PgConnection, me: Uuid, token: &str) -> ApiResult<(Uuid, Option<String>)> {
     limit(
         &mut *conn,
         "manual_claim",
@@ -748,7 +757,7 @@ async fn find(conn: &mut PgConnection, me: Uuid, token: &str) -> ApiResult<(Uuid
     }
     let invalid = || ApiError(StatusCode::NOT_FOUND, "claim_link_invalid".into());
     let hash = crate::auth::hash(token);
-    let id: Uuid = sqlx::query_scalar("SELECT history_id FROM manual_seats WHERE claim_hash=$1")
+    let id: Uuid = sqlx::query_scalar("SELECT history_id FROM manual_seats WHERE claim_hash=$1 UNION ALL SELECT history_id FROM manual_games WHERE claim_hash=$1")
         .bind(&hash)
         .fetch_optional(&mut *conn)
         .await?
@@ -758,10 +767,17 @@ async fn find(conn: &mut PgConnection, me: Uuid, token: &str) -> ApiResult<(Uuid
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    let seat: String = sqlx::query_scalar("SELECT seat_id FROM manual_seats WHERE history_id=$1 AND claim_hash=$2 AND claim_expires_at>now() AND account_id IS NULL")
+    let seat: Option<String> = sqlx::query_scalar("SELECT seat_id FROM manual_seats WHERE history_id=$1 AND claim_hash=$2 AND claim_expires_at>now() AND account_id IS NULL UNION ALL SELECT NULL FROM manual_games WHERE history_id=$1 AND claim_hash=$2 AND claim_expires_at>now()")
         .bind(id).bind(&hash).fetch_optional(&mut *conn).await?
         .ok_or_else(invalid)?;
     Ok((id, seat))
+}
+
+/// No `Debug`, like `Claim`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    token: String,
 }
 
 /// The seat this account already holds in a game, if any.
@@ -801,6 +817,8 @@ pub async fn check(
         Some("full_account_required")
     } else if you.is_some() {
         Some("already_in_game")
+    } else if players.iter().all(|p| p["claimed"] == true) {
+        Some("all_seats_claimed")
     } else {
         None
     };
@@ -826,8 +844,33 @@ pub async fn claim(
     if held(&mut tx, id, me).await?.is_some() {
         return Err(ApiError::conflict("already_in_game"));
     }
-    sqlx::query("UPDATE manual_seats SET account_id=$3,claimed_at=now(),claim_hash=NULL,claim_expires_at=NULL WHERE history_id=$1 AND seat_id=$2")
-        .bind(id).bind(&seat).bind(me).execute(&mut *tx).await?;
+    let seat = match seat {
+        Some(seat) => seat,
+        None => {
+            let seat = body.seat.ok_or_else(|| ApiError::bad("invalid_seat"))?;
+            let row =
+                sqlx::query("SELECT record,recorder_seat FROM manual_games WHERE history_id=$1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if parse(&row.get::<Value, _>("record"))?
+                .index(&seat)
+                .is_none()
+            {
+                return Err(ApiError::bad("invalid_seat"));
+            }
+            if row.get::<Option<String>, _>("recorder_seat").as_ref() == Some(&seat) {
+                return Err(ApiError::conflict("seat_claimed"));
+            }
+            seat
+        }
+    };
+    // Taking a seat also uses up any link that was sent for it alone.
+    let claimed = sqlx::query("INSERT INTO manual_seats(history_id,seat_id,account_id,claimed_at) VALUES($1,$2,$3,now()) ON CONFLICT(history_id,seat_id) DO UPDATE SET account_id=excluded.account_id,claimed_at=now(),claim_hash=NULL,claim_expires_at=NULL WHERE manual_seats.account_id IS NULL")
+        .bind(id).bind(&seat).bind(me).execute(&mut *tx).await?.rows_affected();
+    if claimed == 0 {
+        return Err(ApiError::conflict("seat_claimed"));
+    }
     rebuild(&mut tx, id).await?;
     let row = sqlx::query("SELECT recorder,game_id FROM manual_games WHERE history_id=$1")
         .bind(id)
@@ -847,6 +890,238 @@ pub async fn claim(
     tx.commit().await?;
     Ok(Json(
         json!({"history_id":id,"seat_id":seat,"history_url":"/accounts/history"}),
+    ))
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    /// Anyone with the link sees the scorecard.
+    View,
+    /// Players with a saved account pick their seat and keep the game.
+    Claim,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sharing {
+    kind: Kind,
+}
+
+/// The game, locked, if this account plays in it or recorded it.
+/// Returns whether it is the recorder.
+async fn sharer(conn: &mut PgConnection, me: Uuid, id: Uuid) -> ApiResult<bool> {
+    let recorder: Uuid = sqlx::query_scalar("SELECT m.recorder FROM manual_games m WHERE m.history_id=$1 AND (m.recorder=$2 OR EXISTS(SELECT 1 FROM manual_seats s WHERE s.history_id=$1 AND s.account_id=$2)) FOR UPDATE")
+        .bind(id).bind(me).fetch_optional(conn).await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(recorder == me)
+}
+
+/// This player's links to a game. `made` is a claim link's token, which only
+/// the answer that makes it can show.
+async fn sharing(
+    conn: &mut PgConnection,
+    state: &AppState,
+    me: Uuid,
+    id: Uuid,
+    recorder: bool,
+    made: Option<String>,
+) -> ApiResult<Value> {
+    let row = sqlx::query("SELECT s.token,g.origin FROM manual_games m JOIN games g ON g.id=m.game_id LEFT JOIN manual_shares s ON s.history_id=m.history_id AND s.account_id=$2 WHERE m.history_id=$1")
+        .bind(id).bind(me).fetch_one(&mut *conn).await?;
+    let url = row.get::<Option<String>, _>("token").map(|token| {
+        format!(
+            "{}/scorecard/shared#{token}",
+            row.get::<String, _>("origin")
+        )
+    });
+    if !recorder {
+        return Ok(json!({"url":url,"claim":null}));
+    }
+    let full = summary(&mut *conn, id, false).await?;
+    let open = full["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["status"] == "open" || p["status"] == "link_pending")
+        .map(|p| p["name"].clone())
+        .collect::<Vec<_>>();
+    let expires: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT CASE WHEN claim_expires_at>now() THEN claim_expires_at END FROM manual_games WHERE history_id=$1")
+        .bind(id).fetch_one(&mut *conn).await?;
+    Ok(json!({"url":url,"claim":{
+        "url": made.map(|token| format!("{}/accounts/manual/claim#{token}", state.config.public_origin)),
+        "expires_at": expires, "open_seats": open,
+    }}))
+}
+
+/// `GET /v1/me/history/{id}/share`: this player's links to a manual game.
+pub async fn share_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let me = crate::social::actor(&state, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let recorder = sharer(&mut tx, me, id).await?;
+    let value = sharing(&mut tx, &state, me, id, recorder, None).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+/// `POST /v1/me/history/{id}/share`: turns on the view-only link, which stays the
+/// same while it is on, or makes a new claim link, which ends the one before.
+pub async fn share(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Sharing>,
+) -> ApiResult<Json<Value>> {
+    let me = crate::social::actor(&state, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    full_account(&mut tx, me).await?;
+    let recorder = sharer(&mut tx, me, id).await?;
+    if body.kind == Kind::Claim && !recorder {
+        return Err(ApiError::forbidden());
+    }
+    limit(
+        &mut tx,
+        "manual_links",
+        me,
+        LINKS_PER_HOUR,
+        "manual_link_limit",
+    )
+    .await?;
+    let token = crate::auth::random_token();
+    let made = match body.kind {
+        Kind::View => {
+            sqlx::query("INSERT INTO manual_shares(history_id,account_id,token) VALUES($1,$2,$3) ON CONFLICT(history_id,account_id) DO NOTHING")
+                .bind(id).bind(me).bind(&token).execute(&mut *tx).await?;
+            None
+        }
+        Kind::Claim => {
+            sqlx::query("UPDATE manual_games SET claim_hash=$2,claim_expires_at=now()+make_interval(days=>$3) WHERE history_id=$1")
+                .bind(id).bind(crate::auth::hash(&token)).bind(CLAIM_DAYS as i32).execute(&mut *tx).await?;
+            Some(token)
+        }
+    };
+    let value = sharing(&mut tx, &state, me, id, recorder, made).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+/// `DELETE /v1/me/history/{id}/share?kind=view|claim`: that link stops for good.
+pub async fn unshare(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<Sharing>,
+) -> ApiResult<Json<Value>> {
+    let me = crate::social::actor(&state, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let recorder = sharer(&mut tx, me, id).await?;
+    match query.kind {
+        Kind::View => {
+            sqlx::query("DELETE FROM manual_shares WHERE history_id=$1 AND account_id=$2")
+                .bind(id)
+                .bind(me)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Kind::Claim if recorder => {
+            sqlx::query(
+                "UPDATE manual_games SET claim_hash=NULL,claim_expires_at=NULL WHERE history_id=$1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Kind::Claim => return Err(ApiError::forbidden()),
+    }
+    let value = sharing(&mut tx, &state, me, id, recorder, None).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+/// What a game recorded, for people outside it. Each game decides what its sheet
+/// holds, so this knows no fields: numbers, flags and seat ids get through, and
+/// text, which someone may have typed, does not. `codes` also lets through short
+/// lowercase words, such as the name of a rule.
+fn public_facts(value: &Value, seats: &[(String, String)], codes: bool) -> Option<Value> {
+    let seat = |s: &str| seats.iter().any(|(id, _)| id == s);
+    let word = |s: &str, more: fn(u8) -> bool| {
+        s.len() <= 32 && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.bytes().all(more)
+    };
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+        Value::String(s) => (seat(s)
+            || codes
+                && word(s, |b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                }))
+        .then(|| value.clone()),
+        Value::Array(list) => Some(Value::Array(
+            list.iter()
+                .filter_map(|v| public_facts(v, seats, codes))
+                .collect(),
+        )),
+        Value::Object(fields) => Some(Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| seat(k) || word(k, |b| b.is_ascii_alphanumeric() || b == b'_'))
+                .filter_map(|(k, v)| Some((k.clone(), public_facts(v, seats, codes)?)))
+                .collect(),
+        )),
+    }
+}
+
+/// `POST /v1/manual-shares/open`: the scorecard behind a view-only link, for
+/// anyone. As in a shared replay, the sharer is the only person named.
+pub async fn open_share(
+    State(state): State<AppState>,
+    Json(body): Json<Open>,
+) -> ApiResult<impl IntoResponse> {
+    let invalid = || ApiError(StatusCode::NOT_FOUND, "share_link_invalid".into());
+    if body.token.len() > 128 {
+        return Err(invalid());
+    }
+    let row = sqlx::query("SELECT m.record,m.game_id,g.display_name,h.ended_at,a.name::text AS name,CASE WHEN m.recorder=s.account_id THEN m.recorder_seat ELSE (SELECT c.seat_id FROM manual_seats c WHERE c.history_id=s.history_id AND c.account_id=s.account_id) END AS seat FROM manual_shares s JOIN manual_games m ON m.history_id=s.history_id JOIN history_games h ON h.id=s.history_id JOIN games g ON g.id=m.game_id JOIN accounts a ON a.id=s.account_id WHERE s.token=$1 AND a.status='active'")
+        .bind(&body.token).fetch_optional(&state.db).await?
+        .ok_or_else(invalid)?;
+    let record: Value = row.get("record");
+    let sheet = parse(&record)?;
+    let name: String = row.get("name");
+    let seat: Option<String> = row.get("seat");
+    let players = sheet
+        .players
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| {
+            let shown = if seat.as_ref() == Some(id) {
+                name.clone()
+            } else {
+                format!("Player {}", i + 1)
+            };
+            json!({"seatId":id,"name":shown})
+        })
+        .collect::<Vec<_>>();
+    let rounds = record["rounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| public_facts(r, &sheet.players, false))
+        .collect::<Vec<_>>();
+    Ok((
+        [
+            ("cache-control", "no-store"),
+            ("x-robots-tag", "noindex, nofollow, noarchive"),
+        ],
+        Json(json!({
+            "game": row.get::<String,_>("game_id"), "game_name": row.get::<String,_>("display_name"),
+            "ended_at": row.get::<DateTime<Utc>,_>("ended_at"), "score_order": sheet.order,
+            "shared_by": {"name":name,"seat_id":seat},
+            "manual": {"players":players,"rounds":rounds,
+                "details":record.get("details").and_then(|d| public_facts(d, &sheet.players, true))},
+        })),
     ))
 }
 
@@ -886,6 +1161,8 @@ pub async fn unlink(
 /// Account deletion: the account's claims end, and its pending links stop working.
 pub async fn forget(conn: &mut PgConnection, me: Uuid) -> ApiResult<()> {
     for query in [
+        "DELETE FROM manual_shares WHERE account_id=$1",
+        "UPDATE manual_games SET claim_hash=NULL,claim_expires_at=NULL WHERE recorder=$1",
         "DELETE FROM manual_seats WHERE account_id=$1",
         "DELETE FROM manual_seats WHERE account_id IS NULL AND history_id IN (SELECT history_id FROM manual_games WHERE recorder=$1)",
         "UPDATE manual_games SET recorder_seat=NULL WHERE recorder=$1",

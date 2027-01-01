@@ -294,8 +294,9 @@ export class AccountsClient {
   checkManualClaim(token: string): Promise<ManualClaimCheck> {
     return this.api("/v1/manual-claims/check", { method: "POST", body: JSON.stringify({ token }) });
   }
-  claimManualSeat(token: string): Promise<ManualClaimResult> {
-    return this.api("/v1/manual-claims/claim", { method: "POST", body: JSON.stringify({ token }) });
+  /** `seat` is the one the player picked, for a link to the whole game. */
+  claimManualSeat(token: string, seat?: string): Promise<ManualClaimResult> {
+    return this.api("/v1/manual-claims/claim", { method: "POST", body: JSON.stringify(seat ? { token, seat } : { token }) });
   }
   /** A player who claimed a seat takes the game out of their own history. */
   leaveManualGame(historyId: string): Promise<{ ok: true }> {

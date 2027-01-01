@@ -80,6 +80,13 @@ pub fn public_routes() -> Router<AppState> {
             "/v1/me/manual-games/{client}/seats/{seat}",
             delete(crate::manual::release_seat),
         )
+        .route(
+            "/v1/me/history/{id}/share",
+            get(crate::manual::share_state)
+                .post(crate::manual::share)
+                .delete(crate::manual::unshare),
+        )
+        .route("/v1/manual-shares/open", post(crate::manual::open_share))
         .route("/v1/manual-claims/check", post(crate::manual::check))
         .route("/v1/manual-claims/claim", post(crate::manual::claim))
         .route("/v1/me/signout-everywhere", post(crate::admin::signout_all))

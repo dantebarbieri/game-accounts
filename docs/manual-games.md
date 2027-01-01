@@ -1,9 +1,9 @@
 # Hand-scored games
 
-Status: contract v1, `@danteb/accounts-client` 0.5.0, migration
-`0007_manual_games.sql`.
+Status: contract v1, `@danteb/accounts-client` 0.6.0, migrations
+`0007_manual_games.sql` and `0008_manual_shares.sql`.
 
-Skyjo, Flip 7 and Five Crowns have a `/scorecard` page for games played in person
+Skyjo, Flip 7, Five Crowns and Rage have a `/scorecard` page for games played in person
 with real cards. The page keeps each score sheet in `localStorage`. A signed-in
 saved account (the **recorder**) can save a finished sheet to Accounts, and send
 the other players links to add the game to their own history.
@@ -12,21 +12,29 @@ the other players links to add the game to their own history.
 
 - A manual game is **unverified**. No game server saw it, so it is never rated,
   never counted for calibration or leaderboards, and has **no replay**: no replay
-  link, no share link, nothing for `/replay/{local_ref}`. It has no `matches` row.
+  link, nothing for `/replay/{local_ref}`. It has no `matches` row. It has a
+  **scorecard** instead, which can be opened and shared.
 - History shows it with a **Manual** tag and "Recorded by \<name\>" (or "Recorded
-  by you"), with "Scored by hand · no replay" where verified games link a replay.
+  by you"), with "Open scorecard" where verified games link a replay.
 - Only saved (`full`) accounts keep history (`docs/history.md`), so guests cannot
   save or claim. Both answer `403 full_account_required`; the page should offer
   "Save your account" (`loginUrl("upgrade")`).
 - The recorder may say which seat is theirs, or none if they only kept score.
   A recorder who did not play does not see the game in `/v1/me/history`, only in
   `/v1/me/manual-games`.
+- There are two kinds of sharing, and neither link does what the other does:
+  - **To look at it:** anyone with the link sees the scorecard, without an
+    account. Each player can have their own link, as with replays. Only the
+    sharer is named; typed names never leave through it.
+  - **For the players:** one link for the whole table, from the recorder. It shows
+    the names on the sheet, and each player picks their own seat and keeps the
+    game. The recorder can also send a link for one seat.
 - Each other seat can be claimed by one saved account through a claim link. One
   account holds at most one seat in a game, including the recorder's.
 - The recorder can edit (save again), delete, make and revoke links, and undo
   a claim. A claimer can take the game out of their own history.
 - Accounts knows only which way scores win: Skyjo and Five Crowns lower,
-  Flip 7 higher. It sums the client's applied per-round `scores` itself; it
+  Flip 7 and Rage higher. It sums the client's applied per-round `scores` itself; it
   ignores the sheet's `result`. Game-specific rules (doubling, bonuses, end of
   game) stay in the game's page.
 
@@ -46,7 +54,7 @@ The body is the sheet exactly as the page stores it:
 
 Validation (`422` with the code shown):
 
-- `game` is `skyjo`, `flip7`, `fivecrowns` or `five-crowns` (stored as
+- `game` is `skyjo`, `flip7`, `rage`, `fivecrowns` or `five-crowns` (stored as
   `fivecrowns`), and is configured on this site: `unknown_game`.
 - `version` 1, `kind` `"manual"`, `id` a UUID, valid times: `invalid_manual_game`.
 - `finishedAt` is set: `manual_game_unfinished`. Only finished games are saved.
@@ -79,7 +87,9 @@ batches, 30 claim checks and claims. Beyond them: `429` with
 | `revokeClaimLinks(clientId, seats?)` | `DELETE /accounts/v1/me/manual-games/{client_id}/claim-links?seat=s2` |
 | `releaseManualSeat(clientId, seatId)` | `DELETE /accounts/v1/me/manual-games/{client_id}/seats/{seat_id}` |
 | `checkManualClaim(token)` | `POST /accounts/v1/manual-claims/check` `{"token"}` |
-| `claimManualSeat(token)` | `POST /accounts/v1/manual-claims/claim` `{"token"}` |
+| `claimManualSeat(token, seat?)` | `POST /accounts/v1/manual-claims/claim` `{"token", "seat"}` |
+| see "Sharing" below | `GET`, `POST`, `DELETE /accounts/v1/me/history/{history_id}/share` |
+| `sharedScorecard(token)` in `scorecard-share` | `POST /accounts/v1/manual-shares/open` `{"token"}`, without an account |
 | `leaveManualGame(historyId)` | `DELETE /accounts/v1/me/history/{history_id}` |
 
 `client_id` is the sheet's `id`. Saving is idempotent: the same sheet and
@@ -128,11 +138,76 @@ is `409 seat_claimed`. Revoking answers `{"revoked": n}`.
 }
 ```
 
-`reason` is `full_account_required` or `already_in_game` when `can_claim` is
-false. Claiming answers `{"history_id", "seat_id", "history_url"}`; the recorder
+`reason` is `full_account_required`, `already_in_game` or `all_seats_claimed` when
+`can_claim` is false. For a link to the whole game `seat_id` is null, and claiming
+needs the `seat` the player picked: `422 invalid_seat` without one, `409
+seat_claimed` if someone was faster. Claiming answers `{"history_id", "seat_id", "history_url"}`; the recorder
 gets a `manual_seat_claimed` activity item. An unknown, used, revoked or expired
 link is `404 claim_link_invalid`. `leaveManualGame` is `409 manual_recorder` for
 the recorder, who deletes instead.
+
+## Sharing
+
+`/accounts/v1/me/history/{history_id}/share` answers `GET`, `POST {"kind": "view" |
+"claim"}` and `DELETE ?kind=view|claim` with the same body. Everyone outside the
+game gets a 404.
+
+```json
+{"url": "https://games.danteb.com/skyjo/scorecard/shared#<token>",
+ "claim": {"url": "https://games.danteb.com/accounts/manual/claim#<token>",
+           "expires_at": "...", "open_seats": ["Bo"]}}
+```
+
+- `url` is the caller's own view-only link, or null. It stays the same while it is
+  on. Turned off, it is dead for good. It also ends when its owner leaves the game,
+  or is suspended or deleted, and when the game is deleted.
+- `claim` is null for everyone but the recorder (`403` if they ask for one). Its `url`
+  is only in the answer to the `POST` that made it, because Accounts stores the
+  hash. A new one replaces the one before. It lasts 30 days, for any number of
+  players, and does not end the links for single seats.
+
+`POST /accounts/v1/manual-shares/open` answers `{game, game_name, ended_at,
+score_order, shared_by: {name, seat_id}, manual: {players, rounds}}`, or `404
+share_link_invalid`. Players other than the sharer are "Player 2" and so on, by seat.
+Rounds and
+`details` keep only what cannot be typed text, see below.
+
+`@danteb/accounts-client/scorecard-share` has the dialog for both links,
+`openScorecardShareDialog({ historyId, title, request })`, which the history page and the
+games use.
+
+## Scorecard pages
+
+Each game shows a finished manual game with the same scorecard as its other games:
+
+- `/{game}/scorecard/history/{history_id}` (`scorecard_url` in the history), for the
+  players, from `getHistoryEntry(id).manual`.
+- `/{game}/scorecard/shared#<token>`, for anyone, from `sharedScorecard(token)`. It must not
+  start the accounts client, and uses `hideFromSearch()`.
+
+A game without these pages is listed in `NO_SCORECARD_PAGE` in `server/src/history.rs`, which
+keeps its `scorecard_url` null, so the history offers neither the scorecard nor sharing. Skyjo is
+the only one left. Take it out once its pages are live.
+
+### What a game records
+
+A game may put more in its sheet than the scores, without a change to Accounts: any
+field in a round, and a top-level `details` object about the whole game. Players get
+all of it back as it was saved. Through a view-only link only numbers, flags,
+seat ids and names of fields (a lowercase letter, then letters, digits and `_`, up to 32)
+get through, and in `details` also codes: a lowercase letter, then lowercase letters, digits
+and `_`, up to 32. So never use a typed name as a field or a code.
+
+Everything beyond `scores` is optional, for the player and for the page that shows it. A page
+must not guess what was not recorded: Flip 7 marks a player as frozen only if the sheet
+says so, and nobody as having stayed.
+
+| Game | In a round | `details` |
+|---|---|---|
+| Skyjo | `raw`, `wentOut` (a seat), `doubled` | |
+| Flip 7 | `entries` by seat: `points`, `bust`, `flip7`, `frozen` | |
+| Five Crowns | `wentOut` (seats) | `rules`: `standard` or `aunt_janet` |
+| Rage | `entries` by seat: `bid`, `tricks`, `bonus`, `mad`, `challenge` | its settings, such as `scoring`: `classic` |
 
 ## History
 
@@ -147,6 +222,8 @@ Manual games are ordinary `history_games` rows with `source: "manual"`, so
 - `score` is the seat's total, with `score_order`. `scores` is `{"total"}`.
 - Unclaimed seats are `kind: "anonymous"` with the sheet's name; claimed ones
   are `full` with the account.
+- `scorecard_url` is the game's page for it, and `scorecard_shared` whether the caller
+  has a view-only link. They are null and false for verified games.
 - Detail adds `manual: {players, rounds}` from the sheet.
 
 Consumers that link replays must keep checking `replay_url` (the accounts page

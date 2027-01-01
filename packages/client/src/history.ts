@@ -16,13 +16,17 @@ export interface HistoryItem {
   source: HistorySource;
   /** Who saved a manual game; null for verified games. */
   recorded_by: { id: string; name: string | null } | null;
+  /** The page with a manual game's scorecard; null for verified games. */
+  scorecard_url: string | null;
+  /** This player has a view-only link to a manual game's scorecard. */
+  scorecard_shared: boolean;
 }
 export type HistorySource = "report" | "match" | "manual";
 export interface HistoryDetail extends Omit<HistoryItem, "result" | "game_end" | "place" | "score" | "scores" | "facets" | "end"> {
   started_at: string | null; moves: number; end: "completed" | "abandoned"; pool: string;
   rules_version: string; engine_build: string; metadata: Record<string, unknown>;
   /** The sheet's players and rounds, for manual games only. */
-  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[] } | null;
+  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[]; details?: Record<string, unknown> | null } | null;
 }
 export interface Page<T> { items: T[]; next_cursor: string | null }
 export interface HistoryFilter {

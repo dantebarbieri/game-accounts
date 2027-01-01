@@ -20,7 +20,7 @@ const manualItem = {
   game_end: "completed", place: 1, score: 41, scores: { total: 41 }, score_order: "asc", rated: false, duration_secs: 3600, variant: "",
   facets: { mode: "manual" }, seat: 1, source: "manual", recorded_by: { id: "dante", name: "Dante" },
   players: [{ seat: 0, kind: "full", name: "Dante" }, { seat: 1, kind: "full", name: "Bo" }, { seat: 2, kind: "anonymous", name: "Cy" }],
-  replay_url: null, replay: { available: false }
+  replay_url: null, replay: { available: false }, scorecard_url: `${site}/skyjo/scorecard/history/h-manual`, scorecard_shared: false
 };
 
 /** A stateful stand-in for the manual-claim API. Every request URL is recorded. */
@@ -82,9 +82,8 @@ test("signed in: shows the sheet, claims the seat and lists it in history as man
   const row = page.locator("#game-h-manual");
   await expect(row).toContainText("MANUAL");
   await expect(row).toContainText("Recorded by Dante");
-  await expect(row).toContainText("Scored by hand · no replay");
+  await expect(row.getByRole("link", { name: "Open scorecard" })).toHaveAttribute("href", `${site}/skyjo/scorecard/history/h-manual`);
   await expect(row.getByRole("button", { name: "Remove from my history" })).toBeVisible();
-  await expect(row.getByRole("link")).toHaveCount(0);
   await shot(page, "manual-history-row");
 
   // The same link again: used up.
@@ -113,4 +112,75 @@ test("a guest is asked to save the account first", async ({ page, context }) => 
   await expect(page.getByRole("link", { name: "Save your account" })).toHaveAttribute("href", "/accounts/login?op=upgrade&return_to=%2Faccounts%2Fmanual%2Fclaim");
   await expect(page.getByRole("button", { name: /add it to my history/ })).toBeHidden();
   await shot(page, "manual-claim-guest");
+});
+
+test("one link for everyone: each player picks a seat", async ({ page, context }) => {
+  await signIn(context, "bo");
+  await server(page, "full");
+  const sent: { token: string; seat?: string }[] = [];
+  let taken = false;
+  await page.route(`${accounts}/v1/manual-claims/*`, route => {
+    const body = route.request().postDataJSON();
+    if (route.request().url().endsWith("/check")) {
+      const open = offer();
+      return route.fulfill({ json: { ...open, seat_id: null, players: open.players.map(p => p.seat_id === "s3" && taken ? { ...p, claimed: true } : p) } });
+    }
+    sent.push(body);
+    if (body.seat === "s3") { taken = true; return route.fulfill({ status: 409, json: { error: "seat_claimed" } }); }
+    return route.fulfill({ json: { history_id: "h-manual", seat_id: body.seat, history_url: "/accounts/history" } });
+  });
+  await page.goto(`${accounts}/manual/claim#${TOKEN}`);
+  await expect(page.getByRole("heading", { name: "Which player were you?" })).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Pick your name first" })).toBeDisabled();
+  await shot(page, "manual-claim-pick");
+  // Somebody else was faster.
+  await page.getByRole("radio", { name: "Cy" }).check();
+  await page.getByRole("button", { name: "I was <b>Cy</b>: add it to my history" }).click();
+  await expect(page.locator("#status")).toContainText("Someone has already claimed that seat.");
+  await expect(page.getByRole("radio")).toHaveCount(1);
+  await page.getByRole("radio", { name: "Bo" }).check();
+  await page.getByRole("button", { name: "I was Bo: add it to my history" }).click();
+  await expect(page.getByRole("heading", { name: "Added to your history" })).toBeVisible();
+  expect(sent).toEqual([{ token: TOKEN, seat: "s3" }, { token: TOKEN, seat: "s2" }]);
+});
+
+test("history shares a scorecard to look at, or for the players to claim", async ({ page, context }) => {
+  await signIn(context, "dante");
+  const state = await server(page, "full");
+  state.claimed = true;
+  const links = { url: null as string | null, expires_at: null as string | null, made: 0 };
+  await page.route(`${accounts}/v1/me/history/h-manual/share*`, route => {
+    const request = route.request(), method = request.method();
+    const kind = method === "POST" ? request.postDataJSON().kind : new URL(request.url()).searchParams.get("kind");
+    let url: string | null = null;
+    if (kind === "view") links.url = method === "POST" ? `${site}/skyjo/scorecard/shared#look${++links.made}` : null;
+    if (kind === "claim") {
+      links.expires_at = method === "POST" ? "2027-01-30T00:00:00Z" : null;
+      if (method === "POST") url = `${accounts}/manual/claim#play${++links.made}`;
+    }
+    return route.fulfill({ json: { url: links.url, claim: { url, expires_at: links.expires_at, open_seats: ["Cy"] } } });
+  });
+  await page.goto(`${accounts}/history`);
+  const row = page.locator("#game-h-manual");
+  await row.getByRole("button", { name: /^Share for Skyjo, / }).click();
+  const dialog = page.getByRole("dialog", { name: "Share scorecard" });
+  await expect(dialog).toContainText("with your name but nobody else’s");
+  await expect(dialog).toContainText("Still to claim: Cy.");
+  await dialog.getByRole("button", { name: "Make a link" }).first().click();
+  await expect(dialog.getByRole("textbox", { name: "Link to look at the scorecard" })).toHaveValue(`${site}/skyjo/scorecard/shared#look1`);
+  await expect(dialog.getByRole("button", { name: "Copy link" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Make a link" }).click();
+  await expect(dialog.getByRole("textbox", { name: "Link for the players" })).toHaveValue(`${accounts}/manual/claim#play2`);
+  await shot(page, "manual-share-dialog");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(row).toContainText("SHARED");
+  await row.getByRole("button", { name: /^See link/ }).click();
+  // Accounts cannot show a claim link again, and making one ends the one before.
+  await expect(dialog.getByRole("button", { name: "Make a new link" })).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Link for the players" })).toBeHidden();
+  await dialog.getByRole("button", { name: "Turn off the link" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("The link is off and no longer works.");
+  await dialog.getByRole("button", { name: "Stop sharing" }).click();
+  await expect(row).not.toContainText("SHARED");
 });
