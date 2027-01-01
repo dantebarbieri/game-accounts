@@ -210,7 +210,7 @@ async fn private_reviews_are_seat_scoped_and_do_not_rate_games(db: PgPool) {
         bad["upper"] = json!(1100);
         assert_eq!(
             call(&state, "PUT", &path, Some(bad), &alice).await.0,
-            StatusCode::BAD_REQUEST
+            StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
             call(&state, "PUT", &path, Some(review.clone()), &bob)
