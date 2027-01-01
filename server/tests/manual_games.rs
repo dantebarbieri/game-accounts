@@ -785,6 +785,8 @@ async fn one_claim_link_lets_each_player_pick_a_seat(db: PgPool) {
     let ada = bearer(&state, account(&state, "full").await).await;
     let id = Uuid::new_v4();
     let history_id = recorded(&state, &ada, sheet("skyjo", id, &[[10, 5, 7]])).await;
+    // Skyjo has no page for it yet.
+    assert!(history(&state, &ada, "").await["items"][0]["scorecard_url"].is_null());
     let path = format!("/v1/me/history/{history_id}/share");
     let claim = json!({"kind":"claim"});
     let (_, first) = call(&state, "POST", &path, Some(claim.clone()), &ada).await;

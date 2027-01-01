@@ -590,9 +590,14 @@ fn replay_url(origin: &str, local: Uuid, replay: &Value) -> Option<String> {
         .then(|| format!("{origin}/replay/{local}"))
 }
 
+/// Games that keep score by hand but have no page for a saved scorecard yet.
+/// Remove one from here once its page is live.
+const NO_SCORECARD_PAGE: [&str; 1] = ["skyjo"];
+
 /// The game's page that shows a manual game's scorecard to its players.
-fn scorecard_url(origin: &str, id: Uuid, source: &str) -> Option<String> {
-    (source == "manual").then(|| format!("{origin}/scorecard/history/{id}"))
+fn scorecard_url(origin: &str, game: &str, id: Uuid, source: &str) -> Option<String> {
+    (source == "manual" && !NO_SCORECARD_PAGE.contains(&game))
+        .then(|| format!("{origin}/scorecard/history/{id}"))
 }
 
 /// `GET /v1/me/history`: owner-only, server-side filtered, keyset paginated.
@@ -807,7 +812,7 @@ pub async fn list(
                 "replay_url": replay_url(&r.get::<String,_>("origin"), local, &replay),
                 "replay": replay,
                 "source": r.get::<String,_>("source"), "recorded_by": recorded_by(r),
-                "scorecard_url": scorecard_url(&r.get::<String,_>("origin"), r.get("history_id"), &r.get::<String,_>("source")),
+                "scorecard_url": scorecard_url(&r.get::<String,_>("origin"), &r.get::<String,_>("game_id"), r.get("history_id"), &r.get::<String,_>("source")),
                 "scorecard_shared": r.get::<bool,_>("manual_shared"),
             })
         })
@@ -837,7 +842,7 @@ pub async fn detail(
         "seat": r.get::<i32,_>("seat"), "players": r.get::<Value,_>("players"),
         "replay_url": replay_url(&r.get::<String,_>("origin"), local, &replay), "replay": replay,
         "source": r.get::<String,_>("source"), "recorded_by": recorded_by(&r),
-        "scorecard_url": scorecard_url(&r.get::<String,_>("origin"), id, &r.get::<String,_>("source")),
+        "scorecard_url": scorecard_url(&r.get::<String,_>("origin"), &r.get::<String,_>("game_id"), id, &r.get::<String,_>("source")),
         "scorecard_shared": r.get::<bool,_>("manual_shared"),
         "manual": r.get::<Option<Value>,_>("manual_record").map(|record| json!({
             "players": record.get("players"), "rounds": record.get("rounds"), "details": record.get("details"),
