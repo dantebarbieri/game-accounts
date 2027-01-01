@@ -185,9 +185,8 @@ Each game shows a finished manual game with the same scorecard as its other game
 - `/{game}/scorecard/shared#<token>`, for anyone, from `sharedScorecard(token)`. It must not
   start the accounts client, and uses `hideFromSearch()`.
 
-A game without these pages is listed in `NO_SCORECARD_PAGE` in `server/src/history.rs`, which
-keeps its `scorecard_url` null, so the history offers neither the scorecard nor sharing. Skyjo is
-the only one left. Take it out once its pages are live.
+Every game that can save a sheet has both pages. A new one needs them live before Accounts accepts
+its sheets, because the history links to them.
 
 ### What a game records
 
