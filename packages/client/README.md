@@ -1,6 +1,6 @@
 # @danteb/accounts-client
 
-Browser-only, memory-only accounts client, v0.5.0. Importing is SSR-safe;
+Browser-only, memory-only accounts client, v0.5.1. Importing is SSR-safe;
 call `start()` only after mounting. The page must be on the same address as
 Accounts (`docs/single-origin.md`). Local/offline play never requires this client.
 

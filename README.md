@@ -23,7 +23,7 @@ listener. Internal paths do not.
 |---|---|---|
 | Rust game servers | `game-accounts` | `0.2.0` |
 | Game calibration CLIs | `game-ratings` | `0.1.0` |
-| Browser code | `@danteb/accounts-client` | `0.5.0` |
+| Browser code | `@danteb/accounts-client` | `0.5.1` |
 | Svelte | `@danteb/accounts-svelte` | `0.2.1` |
 | React | `@danteb/accounts-react` | `0.2.0` |
 
