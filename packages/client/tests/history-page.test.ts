@@ -42,6 +42,9 @@ describe("accounts history page", () => {
     expect(li.textContent).toContain("Scored by hand · no replay");
     expect(li.textContent).not.toContain("Casual");
     expect(li.querySelector("a")).toBeNull();
+    const card = renderHistoryItem({ ...(manual as object), scorecard_url: "https://games.danteb.com/skyjo/scorecard/history/h" }, "a") as HTMLElement;
+    expect(card.querySelector("a")?.textContent).toBe("Open scorecard");
+    expect(card.querySelector("a")?.getAttribute("href")).toBe("https://games.danteb.com/skyjo/scorecard/history/h");
     expect((renderHistoryItem(manual, "r") as HTMLElement).textContent).toContain("Recorded by you");
     expect(activityText({ kind: "manual_seat_claimed", other: { id: "x", name: "Ann" }, game_name: "Skyjo", payload: {} })).toBe("Ann added your Skyjo score sheet to their history.");
   });

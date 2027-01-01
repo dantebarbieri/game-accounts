@@ -35,8 +35,9 @@ export interface ManualClaimLink { seat_id: string; name: string; url: string; e
 export interface ManualClaimCheck {
   game: string; game_name: string; kind: "manual"; verified: false; ended_at: string;
   score_order: "asc" | "desc"; rounds: number; recorded_by: { name: string };
-  seat_id: string; players: { seat_id: string; name: string; total: number; place: number; claimed: boolean }[];
+  /** Null for a link to the whole game: the player picks a seat. */
+  seat_id: string | null; players: { seat_id: string; name: string; total: number; place: number; claimed: boolean }[];
   winners: string[]; your_seat: string | null; can_claim: boolean;
-  reason: null | "full_account_required" | "already_in_game";
+  reason: null | "full_account_required" | "already_in_game" | "all_seats_claimed";
 }
 export interface ManualClaimResult { history_id: string; seat_id: string; history_url: string }

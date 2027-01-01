@@ -86,7 +86,9 @@ function describe(item) {
 }
 
 function replayLink(item) {
-  if (item.source === "manual") return el("span", { className: "small muted replay", textContent: "Scored by hand · no replay" });
+  if (item.source === "manual") return item.scorecard_url
+    ? el("a", { className: "text-link replay", href: item.scorecard_url, target: "_blank", rel: "noopener", textContent: "Open scorecard" })
+    : el("span", { className: "small muted replay", textContent: "Scored by hand · no replay" });
   if (!item.replay_url) return el("span", { className: "small muted replay", textContent: "Replay unavailable" });
   return el("a", { className: "text-link replay", href: item.replay_url, target: "_blank", rel: "noopener",
     textContent: item.replay?.available === null ? "Open replay (if available)" : "Watch replay" });

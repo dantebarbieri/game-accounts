@@ -16,6 +16,10 @@ export interface HistoryItem {
   source: HistorySource;
   /** Who saved a manual game; null for verified games. */
   recorded_by: { id: string; name: string | null } | null;
+  /** The page with a manual game's scorecard; null for verified games. */
+  scorecard_url: string | null;
+  /** This player has a view-only link to a manual game's scorecard. */
+  scorecard_shared: boolean;
 }
 export type HistorySource = "report" | "match" | "manual";
 export interface HistoryDetail extends Omit<HistoryItem, "result" | "game_end" | "place" | "score" | "scores" | "facets" | "end"> {
