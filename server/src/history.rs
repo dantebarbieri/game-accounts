@@ -840,7 +840,7 @@ pub async fn detail(
         "scorecard_url": scorecard_url(&r.get::<String,_>("origin"), id, &r.get::<String,_>("source")),
         "scorecard_shared": r.get::<bool,_>("manual_shared"),
         "manual": r.get::<Option<Value>,_>("manual_record").map(|record| json!({
-            "players": record.get("players"), "rounds": record.get("rounds"),
+            "players": record.get("players"), "rounds": record.get("rounds"), "details": record.get("details"),
         })),
     })))
 }

@@ -28,6 +28,7 @@ async fn setup(db: PgPool) -> AppState {
         ("flip7", "Flip 7"),
         ("fivecrowns", "Five Crowns"),
         ("stratego", "Stratego"),
+        ("rage", "Rage"),
     ] {
         sqlx::query(
             "INSERT INTO games(id,display_name,origin,credential_hash) VALUES($1,$2,$3,$4)",
@@ -685,9 +686,10 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     let id = Uuid::new_v4();
     let mut game = sheet("flip7", id, &[[100, 0, 50], [120, 60, 0]]);
     game["note"] = json!("Secret");
+    game["details"] = json!({"rules":"aunt_janet","fast":true,"place":"Secret cabin"});
     game["rounds"][0]["note"] = json!("Secret");
     game["rounds"][0]["wentOut"] = json!("Secret");
-    game["rounds"][0]["entries"] = json!({"s2":{"points":3,"bust":true,"flip7":"Secret","by":"Secret"},"Secret":{"bust":true}});
+    game["rounds"][0]["entries"] = json!({"s2":{"points":3,"bust":true,"frozen":false,"flip7":"Secret","by":"Secret"},"Secret":{"bust":true}});
     let history_id = recorded(&state, &token, game.clone()).await;
     let path = format!("/v1/me/history/{history_id}/share");
 
@@ -731,7 +733,11 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     assert_eq!(shared["manual"]["rounds"][0]["scores"]["s1"], 100);
     assert_eq!(
         shared["manual"]["rounds"][0]["entries"],
-        json!({"s2":{"points":3,"bust":true}})
+        json!({"s2":{"points":3,"bust":true,"frozen":false}})
+    );
+    assert_eq!(
+        shared["manual"]["details"],
+        json!({"rules":"aunt_janet","fast":true})
     );
     let text = shared.to_string();
     for hidden in [
@@ -864,4 +870,17 @@ async fn one_claim_link_lets_each_player_pick_a_seat(db: PgPool) {
     assert_eq!(off["claim"]["expires_at"], Value::Null);
     let (status, _) = ask("check", json!({ "token": token }), &dee).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rage_is_scored_by_hand_too_and_the_highest_total_wins(db: PgPool) {
+    let state = setup(db).await;
+    let token = bearer(&state, account(&state, "full").await).await;
+    let mut game = sheet("rage", Uuid::new_v4(), &[[11, -5, 20], [-3, 10, 1]]);
+    game["details"] = json!({"scoring":"classic"});
+    let id = recorded(&state, &token, game).await;
+    let (_, detail) = call(&state, "GET", &format!("/v1/me/history/{id}"), None, &token).await;
+    assert_eq!(detail["score_order"], "desc");
+    assert_eq!(detail["players"][2]["place"], 1);
+    assert_eq!(detail["manual"]["details"]["scoring"], "classic");
 }

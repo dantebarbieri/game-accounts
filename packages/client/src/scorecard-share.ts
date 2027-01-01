@@ -23,7 +23,7 @@ export interface ScorecardSharing {
 export interface SharedScorecard {
   game: string; game_name: string; ended_at: string; score_order: "asc" | "desc";
   shared_by: { name: string; seat_id: string | null };
-  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[] };
+  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[]; details?: Record<string, unknown> | null };
 }
 
 /** Opens a view-only link, without an account. Rejects with code `share_link_invalid` once it is off. */

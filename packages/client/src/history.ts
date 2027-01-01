@@ -26,7 +26,7 @@ export interface HistoryDetail extends Omit<HistoryItem, "result" | "game_end" |
   started_at: string | null; moves: number; end: "completed" | "abandoned"; pool: string;
   rules_version: string; engine_build: string; metadata: Record<string, unknown>;
   /** The sheet's players and rounds, for manual games only. */
-  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[] } | null;
+  manual: { players: { seatId: string; name: string }[]; rounds: Record<string, unknown>[]; details?: Record<string, unknown> | null } | null;
 }
 export interface Page<T> { items: T[]; next_cursor: string | null }
 export interface HistoryFilter {

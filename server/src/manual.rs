@@ -38,6 +38,7 @@ pub fn manual_game(id: &str) -> Option<(&'static str, &'static str)> {
         "skyjo" => Some(("skyjo", "asc")),
         "fivecrowns" | "five-crowns" => Some(("fivecrowns", "asc")),
         "flip7" => Some(("flip7", "desc")),
+        "rage" => Some(("rage", "desc")),
         _ => None,
     }
 }
@@ -1041,49 +1042,36 @@ pub async fn unshare(
     Ok(Json(value))
 }
 
-/// A round for people outside the game. The sheet may hold anything the browser
-/// put there, so only known fields get through, and only numbers, flags and seats.
-fn public_round(round: &Value, seats: &[(String, String)]) -> Value {
-    let seat = |v: &Value| {
-        v.as_str()
-            .is_some_and(|s| seats.iter().any(|(id, _)| id == s))
+/// What a game recorded, for people outside it. Each game decides what its sheet
+/// holds, so this knows no fields: numbers, flags and seat ids get through, and
+/// text, which someone may have typed, does not. `codes` also lets through short
+/// lowercase words, such as the name of a rule.
+fn public_facts(value: &Value, seats: &[(String, String)], codes: bool) -> Option<Value> {
+    let seat = |s: &str| seats.iter().any(|(id, _)| id == s);
+    let word = |s: &str, more: fn(u8) -> bool| {
+        s.len() <= 32 && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.bytes().all(more)
     };
-    let plain = |v: &Value| v.is_number() || v.is_boolean() || v.is_null();
-    let by_seat = |v: &Value, keep: &dyn Fn(&Value) -> Option<Value>| {
-        let found = seats
-            .iter()
-            .filter_map(|(id, _)| Some((id.clone(), keep(v.get(id)?)?)));
-        Value::Object(found.collect())
-    };
-    let mut out = Map::new();
-    for key in ["scores", "raw"] {
-        if let Some(v) = round.get(key) {
-            out.insert(key.into(), by_seat(v, &|v| plain(v).then(|| v.clone())));
-        }
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+        Value::String(s) => (seat(s)
+            || codes
+                && word(s, |b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+                }))
+        .then(|| value.clone()),
+        Value::Array(list) => Some(Value::Array(
+            list.iter()
+                .filter_map(|v| public_facts(v, seats, codes))
+                .collect(),
+        )),
+        Value::Object(fields) => Some(Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| seat(k) || word(k, |b| b.is_ascii_alphanumeric() || b == b'_'))
+                .filter_map(|(k, v)| Some((k.clone(), public_facts(v, seats, codes)?)))
+                .collect(),
+        )),
     }
-    if let Some(v) = round.get("entries") {
-        let entry = |v: &Value| {
-            let fields = ["points", "bust", "flip7"]
-                .into_iter()
-                .filter_map(|k| Some((k.to_string(), v.get(k).filter(|v| plain(v))?.clone())));
-            Some(Value::Object(fields.collect()))
-        };
-        out.insert("entries".into(), by_seat(v, &entry));
-    }
-    match round.get("wentOut") {
-        Some(Value::Array(list)) => {
-            let list = list.iter().filter(|v| seat(v)).cloned().collect();
-            out.insert("wentOut".into(), Value::Array(list));
-        }
-        Some(v) if seat(v) || v.is_null() => {
-            out.insert("wentOut".into(), v.clone());
-        }
-        _ => {}
-    }
-    if let Some(v) = round.get("doubled").filter(|v| v.is_boolean()) {
-        out.insert("doubled".into(), v.clone());
-    }
-    Value::Object(out)
 }
 
 /// `POST /v1/manual-shares/open`: the scorecard behind a view-only link, for
@@ -1120,7 +1108,7 @@ pub async fn open_share(
         .as_array()
         .into_iter()
         .flatten()
-        .map(|r| public_round(r, &sheet.players))
+        .filter_map(|r| public_facts(r, &sheet.players, false))
         .collect::<Vec<_>>();
     Ok((
         [
@@ -1131,7 +1119,8 @@ pub async fn open_share(
             "game": row.get::<String,_>("game_id"), "game_name": row.get::<String,_>("display_name"),
             "ended_at": row.get::<DateTime<Utc>,_>("ended_at"), "score_order": sheet.order,
             "shared_by": {"name":name,"seat_id":seat},
-            "manual": {"players":players,"rounds":rounds},
+            "manual": {"players":players,"rounds":rounds,
+                "details":record.get("details").and_then(|d| public_facts(d, &sheet.players, true))},
         })),
     ))
 }

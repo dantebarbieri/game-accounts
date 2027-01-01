@@ -3,7 +3,7 @@
 Status: contract v1, `@danteb/accounts-client` 0.6.0, migrations
 `0007_manual_games.sql` and `0008_manual_shares.sql`.
 
-Skyjo, Flip 7 and Five Crowns have a `/scorecard` page for games played in person
+Skyjo, Flip 7, Five Crowns and Rage have a `/scorecard` page for games played in person
 with real cards. The page keeps each score sheet in `localStorage`. A signed-in
 saved account (the **recorder**) can save a finished sheet to Accounts, and send
 the other players links to add the game to their own history.
@@ -34,7 +34,7 @@ the other players links to add the game to their own history.
 - The recorder can edit (save again), delete, make and revoke links, and undo
   a claim. A claimer can take the game out of their own history.
 - Accounts knows only which way scores win: Skyjo and Five Crowns lower,
-  Flip 7 higher. It sums the client's applied per-round `scores` itself; it
+  Flip 7 and Rage higher. It sums the client's applied per-round `scores` itself; it
   ignores the sheet's `result`. Game-specific rules (doubling, bonuses, end of
   game) stay in the game's page.
 
@@ -54,7 +54,7 @@ The body is the sheet exactly as the page stores it:
 
 Validation (`422` with the code shown):
 
-- `game` is `skyjo`, `flip7`, `fivecrowns` or `five-crowns` (stored as
+- `game` is `skyjo`, `flip7`, `rage`, `fivecrowns` or `five-crowns` (stored as
   `fivecrowns`), and is configured on this site: `unknown_game`.
 - `version` 1, `kind` `"manual"`, `id` a UUID, valid times: `invalid_manual_game`.
 - `finishedAt` is set: `manual_game_unfinished`. Only finished games are saved.
@@ -169,9 +169,8 @@ game gets a 404.
 `POST /accounts/v1/manual-shares/open` answers `{game, game_name, ended_at,
 score_order, shared_by: {name, seat_id}, manual: {players, rounds}}`, or `404
 share_link_invalid`. Players other than the sharer are "Player 2" and so on, by seat.
-Rounds have only `scores`, `raw`, `entries`, `wentOut` and `doubled`, and of those only
-numbers, flags and seat ids: a field that a game adds to its sheet stays private
-until `public_round` in `manual.rs` lets it through.
+Rounds and
+`details` keep only what cannot be typed text, see below.
 
 `@danteb/accounts-client/scorecard-share` has the dialog for both links,
 `openScorecardShareDialog({ historyId, title, request })`, which the history page and the
@@ -186,8 +185,25 @@ Each game shows a finished manual game with the same scorecard as its other game
 - `/{game}/scorecard/shared#<token>`, for anyone, from `sharedScorecard(token)`. It must not
   start the accounts client, and uses `hideFromSearch()`.
 
-Flip 7's sheet records busts and Flip 7s, but not whether someone stayed or was
-frozen, so its scorecard marks neither.
+### What a game records
+
+A game may put more in its sheet than the scores, without a change to Accounts: any
+field in a round, and a top-level `details` object about the whole game. Players get
+all of it back as it was saved. Through a view-only link only numbers, flags,
+seat ids and names of fields (a lowercase letter, then letters, digits and `_`, up to 32)
+get through, and in `details` also codes: a lowercase letter, then lowercase letters, digits
+and `_`, up to 32. So never use a typed name as a field or a code.
+
+Everything beyond `scores` is optional, for the player and for the page that shows it. A page
+must not guess what was not recorded: Flip 7 marks a player as frozen only if the sheet
+says so, and nobody as having stayed.
+
+| Game | In a round | `details` |
+|---|---|---|
+| Skyjo | `raw`, `wentOut` (a seat), `doubled` | |
+| Flip 7 | `entries` by seat: `points`, `bust`, `flip7`, `frozen` | |
+| Five Crowns | `wentOut` (seats) | `rules`: `standard` or `aunt_janet` |
+| Rage | `entries` by seat: `bid`, `tricks`, `bonus`, `mad`, `challenge` | its settings, such as `scoring`: `classic` |
 
 ## History
 

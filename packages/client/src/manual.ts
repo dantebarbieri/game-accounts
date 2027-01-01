@@ -11,6 +11,8 @@ export interface ManualSheet {
   players: ManualSheetPlayer[];
   rounds: ({ scores: Record<string, number | null> } & Record<string, unknown>)[];
   result?: unknown;
+  /** Facts about the whole game, such as the rules it was played with. Codes, numbers and flags, no typed text. */
+  details?: Record<string, unknown>;
   [key: string]: unknown;
 }
 export type ManualSeatStatus = "recorder" | "claimed" | "link_pending" | "open";
