@@ -18,7 +18,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http-body-util",
- "jsonwebtoken 10.4.0",
+ "jsonwebtoken",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1268,7 +1268,7 @@ dependencies = [
  "chrono",
  "ed25519-dalek",
  "futures-util",
- "jsonwebtoken 9.3.1",
+ "jsonwebtoken",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1784,21 +1784,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "jsonwebtoken"
-version = "9.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
-dependencies = [
- "base64 0.22.1",
- "js-sys",
- "pem 3.0.6",
- "ring",
- "serde",
- "serde_json",
- "simple_asn1",
 ]
 
 [[package]]
