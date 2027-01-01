@@ -677,6 +677,29 @@ async fn open(state: &AppState, url: &str) -> (StatusCode, Value) {
     .await
 }
 
+// The request a chat app can make: no fragment, cookies or authorization.
+async fn preview(state: &AppState, url: &str) -> axum::response::Response {
+    let path = url::Url::parse(url).unwrap();
+    let response = http::public_app(state.clone())
+        .oneshot(Request::get(path.path()).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response.headers()["x-robots-tag"],
+        "noindex, nofollow, noarchive"
+    );
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    response
+}
+
+async fn preview_html(state: &AppState, url: &str) -> String {
+    let response = preview(state, url).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     let state = setup(db).await;
@@ -689,7 +712,9 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     game["details"] = json!({"rules":"aunt_janet","fast":true,"place":"Secret cabin"});
     game["rounds"][0]["note"] = json!("Secret");
     game["rounds"][0]["wentOut"] = json!("Secret");
-    game["rounds"][0]["entries"] = json!({"s2":{"points":3,"bust":true,"frozen":false,"flip7":"Secret","by":"Secret"},"Secret":{"bust":true}});
+    game["rounds"][0]["entries"] = json!({"s2":{"points":3,"bust":true,"frozen":false,"flip7":"Secret","by":"Secret"},"extra":{"bust":true},"Secret":{"bust":true}});
+    game["rounds"][1]["entries"] =
+        json!({"s1":{"flip7":true},"s2":{"frozen":true},"s3":{"bust":true}});
     let history_id = recorded(&state, &token, game.clone()).await;
     let path = format!("/v1/me/history/{history_id}/share");
 
@@ -713,7 +738,29 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     let view = json!({"kind":"view"});
     let (_, on) = call(&state, "POST", &path, Some(view.clone()), &token).await;
     let url = on["url"].as_str().unwrap().to_owned();
-    assert!(url.starts_with("https://games.example.test/flip7/scorecard/shared#"));
+    let (page, secret) = url.split_once('#').unwrap();
+    let preview_id = page
+        .strip_prefix("https://games.example.test/accounts/scorecard/")
+        .unwrap();
+    Uuid::parse_str(preview_id).unwrap();
+    let image = format!("{page}/scores.png");
+    let html = preview_html(&state, &url).await;
+    assert!(html.contains(r#"property="og:title" content="Flip 7 scorecard""#));
+    assert!(html.contains(&format!(r#"property="og:image" content="{image}""#)));
+    assert!(html.contains(&format!(r#"name="twitter:image" content="{image}""#)));
+    assert!(html.contains(r#"data-scorecard="/flip7/scorecard/shared""#));
+    assert!(html.contains("/accounts/static/scorecard-preview.js"));
+    let response = preview(&state, &image).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let png = response.into_body().collect().await.unwrap().to_bytes();
+    let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+    assert_eq!((pixmap.width(), pixmap.height()), (1200, 630));
+    // Knowing just the preview ID grants no access to the full sheet.
+    assert_eq!(
+        open(&state, &format!("#{preview_id}")).await.0,
+        StatusCode::NOT_FOUND
+    );
     // The link stays the same while it is on.
     let (_, again) = call(&state, "POST", &path, Some(view.clone()), &token).await;
     assert_eq!(again["url"], json!(url));
@@ -724,6 +771,10 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
 
     let (status, shared) = open(&state, &url).await;
     assert_eq!(status, StatusCode::OK, "{shared}");
+    let legacy = format!("https://games.example.test/flip7/scorecard/shared#{secret}");
+    assert_eq!(open(&state, &legacy).await.1, shared);
+    let name = shared["shared_by"]["name"].as_str().unwrap();
+    assert!(html.contains(&format!(r#"property="og:description" content="3 players · 2 rounds · {name}: 220 · Player 2: 60 · Player 3: 50 · 2 busts · 1 freeze · 1 Flip 7""#)));
     assert_eq!(shared["shared_by"]["seat_id"], "s1");
     assert_eq!(
         shared["manual"]["players"][0]["name"],
@@ -733,7 +784,7 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     assert_eq!(shared["manual"]["rounds"][0]["scores"]["s1"], 100);
     assert_eq!(
         shared["manual"]["rounds"][0]["entries"],
-        json!({"s2":{"points":3,"bust":true,"frozen":false}})
+        json!({"s2":{"points":3,"bust":true,"frozen":false},"extra":{"bust":true}})
     );
     assert_eq!(
         shared["manual"]["details"],
@@ -748,11 +799,12 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
         &ada.to_string(),
         &id.to_string(),
         &history_id,
+        secret,
     ] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
+        assert!(!html.contains(hidden), "{hidden} in preview");
     }
     // It is no claim link.
-    let (_, secret) = url.split_once('#').unwrap();
     let (status, _) = call(
         &state,
         "POST",
@@ -767,9 +819,16 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
     let (_, off) = call(&state, "DELETE", &format!("{path}?kind=view"), None, &token).await;
     assert_eq!(off["url"], Value::Null);
     assert_eq!(open(&state, &url).await.1["error"], "share_link_invalid");
+    for address in [&url, &image] {
+        assert_eq!(
+            preview(&state, address).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     let (_, on) = call(&state, "POST", &path, Some(view), &token).await;
     let next = on["url"].as_str().unwrap().to_owned();
     assert_ne!(next, url);
+    assert!(!next.contains(preview_id));
     assert_eq!(open(&state, &next).await.0, StatusCode::OK);
     sqlx::query("UPDATE accounts SET status='suspended' WHERE id=$1")
         .bind(ada)
@@ -777,6 +836,46 @@ async fn a_view_link_shows_the_scorecard_without_other_names(db: PgPool) {
         .await
         .unwrap();
     assert_eq!(open(&state, &next).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(preview(&state, &next).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn preview_follows_edits_ties_and_low_scores(db: PgPool) {
+    let state = setup(db).await;
+    let token = bearer(&state, account(&state, "full").await).await;
+    let id = Uuid::new_v4();
+    let history_id = recorded(&state, &token, sheet("skyjo", id, &[[10, -5, -5]])).await;
+    let path = format!("/v1/me/history/{history_id}/share");
+    let (_, on) = call(&state, "POST", &path, Some(json!({"kind":"view"})), &token).await;
+    let url = on["url"].as_str().unwrap();
+    let html = preview_html(&state, url).await;
+    let shared = open(&state, url).await.1;
+    let name = shared["shared_by"]["name"].as_str().unwrap();
+    assert!(html.contains(&format!(
+        "3 players · 1 round · Player 2: -5 · Player 3: -5 · {name}: 10"
+    )));
+    assert!(
+        html.contains("#1 · Player 2")
+            && html.contains("#1 · Player 3")
+            && html.contains(&format!("#3 · {name}"))
+    );
+    recorded(&state, &token, sheet("skyjo", id, &[[10, -5, -6]])).await;
+    assert!(
+        preview_html(&state, url)
+            .await
+            .contains("1 round · Player 3: -6 · Player 2: -5")
+    );
+    // The same recorder may keep score without playing.
+    call(
+        &state,
+        "POST",
+        "/v1/me/manual-games",
+        Some(json!({"game":sheet("skyjo", id, &[[10,-5,-6]]),"recorder_seat":null})),
+        &token,
+    )
+    .await;
+    let html = preview_html(&state, url).await;
+    assert!(html.contains(&format!("Shared by {name}")) && html.contains("Player 1: 10"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -860,7 +959,12 @@ async fn one_claim_link_lets_each_player_pick_a_seat(db: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, shared) = call(&state, "POST", &path, Some(json!({"kind":"view"})), &bo).await;
     let url = shared["url"].as_str().unwrap().to_owned();
-    assert_eq!(open(&state, &url).await.1["shared_by"]["seat_id"], "s2");
+    let opened = open(&state, &url).await.1;
+    assert_eq!(opened["shared_by"]["seat_id"], "s2");
+    let name = opened["shared_by"]["name"].as_str().unwrap();
+    let html = preview_html(&state, &url).await;
+    assert!(html.contains(&format!("{name}: 5 · Player 3: 7 · Player 1: 10")));
+    assert!(!html.contains(offer["recorded_by"]["name"].as_str().unwrap()));
     // The link ends with their place in the game.
     call(
         &state,
@@ -871,6 +975,7 @@ async fn one_claim_link_lets_each_player_pick_a_seat(db: PgPool) {
     )
     .await;
     assert_eq!(open(&state, &url).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(preview(&state, &url).await.status(), StatusCode::NOT_FOUND);
 
     let (_, off) = call(&state, "DELETE", &format!("{path}?kind=claim"), None, &ada).await;
     assert_eq!(off["claim"]["expires_at"], Value::Null);

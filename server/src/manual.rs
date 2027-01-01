@@ -927,12 +927,17 @@ async fn sharing(
     recorder: bool,
     made: Option<String>,
 ) -> ApiResult<Value> {
-    let row = sqlx::query("SELECT s.token,g.origin FROM manual_games m JOIN games g ON g.id=m.game_id LEFT JOIN manual_shares s ON s.history_id=m.history_id AND s.account_id=$2 WHERE m.history_id=$1")
-        .bind(id).bind(me).fetch_one(&mut *conn).await?;
-    let url = row.get::<Option<String>, _>("token").map(|token| {
+    let link = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT preview_id,token FROM manual_shares WHERE history_id=$1 AND account_id=$2",
+    )
+    .bind(id)
+    .bind(me)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let url = link.map(|(preview, token)| {
         format!(
-            "{}/scorecard/shared#{token}",
-            row.get::<String, _>("origin")
+            "{}/accounts/scorecard/{preview}#{token}",
+            state.config.public_origin
         )
     });
     if !recorder {
@@ -1074,6 +1079,76 @@ fn public_facts(value: &Value, seats: &[(String, String)], codes: bool) -> Optio
     }
 }
 
+pub(crate) enum ShareKey<'a> {
+    View(&'a str),
+    Preview(Uuid),
+}
+
+pub(crate) struct SharedSheet {
+    pub sheet: Sheet,
+    pub game_name: String,
+    pub name: String,
+    pub seat: Option<String>,
+    pub rounds: Vec<Value>,
+    ended_at: DateTime<Utc>,
+    details: Option<Value>,
+}
+
+/// Apply the same visibility and naming rules before rendering either view.
+pub(crate) async fn shared_sheet(
+    state: &AppState,
+    key: ShareKey<'_>,
+) -> ApiResult<Option<SharedSheet>> {
+    let (token, preview) = match key {
+        ShareKey::View(token) => (Some(token), None),
+        ShareKey::Preview(id) => (None, Some(id)),
+    };
+    let Some(row) = sqlx::query(
+        "SELECT m.record,g.display_name,h.ended_at,a.name::text AS name,
+                CASE WHEN m.recorder=s.account_id THEN m.recorder_seat ELSE c.seat_id END AS seat
+         FROM manual_shares s JOIN manual_games m ON m.history_id=s.history_id
+         JOIN history_games h ON h.id=s.history_id JOIN games g ON g.id=m.game_id
+         JOIN accounts a ON a.id=s.account_id
+         LEFT JOIN manual_seats c ON c.history_id=s.history_id AND c.account_id=s.account_id
+         WHERE (s.token=$1 OR s.preview_id=$2) AND a.status='active'",
+    )
+    .bind(token)
+    .bind(preview)
+    .fetch_optional(&state.db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let record: Value = row.get("record");
+    let mut sheet = parse(&record)?;
+    let name: String = row.get("name");
+    let seat: Option<String> = row.get("seat");
+    for (i, (id, shown)) in sheet.players.iter_mut().enumerate() {
+        *shown = if seat.as_ref() == Some(id) {
+            name.clone()
+        } else {
+            format!("Player {}", i + 1)
+        };
+    }
+    let rounds = record["rounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| public_facts(r, &sheet.players, false))
+        .collect::<Vec<_>>();
+    Ok(Some(SharedSheet {
+        game_name: row.get("display_name"),
+        ended_at: row.get("ended_at"),
+        details: record
+            .get("details")
+            .and_then(|d| public_facts(d, &sheet.players, true)),
+        name,
+        seat,
+        sheet,
+        rounds,
+    }))
+}
+
 /// `POST /v1/manual-shares/open`: the scorecard behind a view-only link, for
 /// anyone. As in a shared replay, the sharer is the only person named.
 pub async fn open_share(
@@ -1084,31 +1159,14 @@ pub async fn open_share(
     if body.token.len() > 128 {
         return Err(invalid());
     }
-    let row = sqlx::query("SELECT m.record,m.game_id,g.display_name,h.ended_at,a.name::text AS name,CASE WHEN m.recorder=s.account_id THEN m.recorder_seat ELSE (SELECT c.seat_id FROM manual_seats c WHERE c.history_id=s.history_id AND c.account_id=s.account_id) END AS seat FROM manual_shares s JOIN manual_games m ON m.history_id=s.history_id JOIN history_games h ON h.id=s.history_id JOIN games g ON g.id=m.game_id JOIN accounts a ON a.id=s.account_id WHERE s.token=$1 AND a.status='active'")
-        .bind(&body.token).fetch_optional(&state.db).await?
+    let shared = shared_sheet(&state, ShareKey::View(&body.token))
+        .await?
         .ok_or_else(invalid)?;
-    let record: Value = row.get("record");
-    let sheet = parse(&record)?;
-    let name: String = row.get("name");
-    let seat: Option<String> = row.get("seat");
-    let players = sheet
+    let players = shared
+        .sheet
         .players
         .iter()
-        .enumerate()
-        .map(|(i, (id, _))| {
-            let shown = if seat.as_ref() == Some(id) {
-                name.clone()
-            } else {
-                format!("Player {}", i + 1)
-            };
-            json!({"seatId":id,"name":shown})
-        })
-        .collect::<Vec<_>>();
-    let rounds = record["rounds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| public_facts(r, &sheet.players, false))
+        .map(|(id, name)| json!({"seatId":id,"name":name}))
         .collect::<Vec<_>>();
     Ok((
         [
@@ -1116,11 +1174,10 @@ pub async fn open_share(
             ("x-robots-tag", "noindex, nofollow, noarchive"),
         ],
         Json(json!({
-            "game": row.get::<String,_>("game_id"), "game_name": row.get::<String,_>("display_name"),
-            "ended_at": row.get::<DateTime<Utc>,_>("ended_at"), "score_order": sheet.order,
-            "shared_by": {"name":name,"seat_id":seat},
-            "manual": {"players":players,"rounds":rounds,
-                "details":record.get("details").and_then(|d| public_facts(d, &sheet.players, true))},
+            "game": shared.sheet.game, "game_name": shared.game_name,
+            "ended_at": shared.ended_at, "score_order": shared.sheet.order,
+            "shared_by": {"name":shared.name,"seat_id":shared.seat},
+            "manual": {"players":players,"rounds":shared.rounds,"details":shared.details},
         })),
     ))
 }

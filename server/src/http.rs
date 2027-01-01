@@ -139,6 +139,11 @@ pub fn public_routes() -> Router<AppState> {
         .route("/claim/skyjo", get(page))
         .route("/recover", get(page))
         .route("/manual/claim", get(page))
+        .route("/scorecard/{id}", get(crate::scorecard_preview::page))
+        .route(
+            "/scorecard/{id}/scores.png",
+            get(crate::scorecard_preview::image),
+        )
         .route("/admin", get(page))
 }
 pub fn internal_routes() -> Router<AppState> {
