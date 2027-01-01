@@ -145,6 +145,25 @@ test("one link for everyone: each player picks a seat", async ({ page, context }
   expect(sent).toEqual([{ token: TOKEN, seat: "s3" }, { token: TOKEN, seat: "s2" }]);
 });
 
+test("only a complete preview link opens the game's scorecard, keeping its token in the fragment", async ({ page }) => {
+  const preview = `${accounts}/scorecard/67c852ac-f11c-4f0b-b3fd-6ea88dfa9635`;
+  const game = `${site}/flip7/scorecard/shared`;
+  const urls: string[] = [];
+  page.on("request", request => urls.push(request.url()));
+  await page.route(preview, route => route.fulfill({
+    contentType: "text/html",
+    body: `<script defer src="/accounts/static/scorecard-preview.js"></script><body data-scorecard="/flip7/scorecard/shared">Final scores</body>`
+  }));
+  await page.route(game, route => route.fulfill({ contentType: "text/html", body: "Full scorecard" }));
+  await page.goto(preview);
+  await expect(page.getByText("Final scores")).toBeVisible();
+  await page.goto("about:blank");
+  await page.goto(`${preview}#view-token_123`, { waitUntil: "commit" });
+  await expect(page).toHaveURL(`${game}#view-token_123`);
+  await expect(page.getByText("Full scorecard")).toBeVisible();
+  expect(urls.every(url => !url.includes("view-token") && !url.includes("/v1/"))).toBe(true);
+});
+
 test("history shares a scorecard to look at, or for the players to claim", async ({ page, context }) => {
   await signIn(context, "dante");
   const state = await server(page, "full");
@@ -154,7 +173,7 @@ test("history shares a scorecard to look at, or for the players to claim", async
     const request = route.request(), method = request.method();
     const kind = method === "POST" ? request.postDataJSON().kind : new URL(request.url()).searchParams.get("kind");
     let url: string | null = null;
-    if (kind === "view") links.url = method === "POST" ? `${site}/skyjo/scorecard/shared#look${++links.made}` : null;
+    if (kind === "view") links.url = method === "POST" ? `${accounts}/scorecard/preview#look${++links.made}` : null;
     if (kind === "claim") {
       links.expires_at = method === "POST" ? "2027-01-30T00:00:00Z" : null;
       if (method === "POST") url = `${accounts}/manual/claim#play${++links.made}`;
@@ -168,7 +187,7 @@ test("history shares a scorecard to look at, or for the players to claim", async
   await expect(dialog).toContainText("with your name but nobody else’s");
   await expect(dialog).toContainText("Still to claim: Cy.");
   await dialog.getByRole("button", { name: "Make a link" }).first().click();
-  await expect(dialog.getByRole("textbox", { name: "Link to look at the scorecard" })).toHaveValue(`${site}/skyjo/scorecard/shared#look1`);
+  await expect(dialog.getByRole("textbox", { name: "Link to look at the scorecard" })).toHaveValue(`${accounts}/scorecard/preview#look1`);
   await expect(dialog.getByRole("button", { name: "Copy link" })).toBeFocused();
   await dialog.getByRole("button", { name: "Make a link" }).click();
   await expect(dialog.getByRole("textbox", { name: "Link for the players" })).toHaveValue(`${accounts}/manual/claim#play2`);

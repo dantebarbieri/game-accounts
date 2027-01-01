@@ -17,6 +17,7 @@ pub mod push_delivery;
 pub mod queue;
 pub mod rating_store;
 pub mod recovery;
+mod scorecard_preview;
 pub mod social;
 
 use sqlx::PgPool;

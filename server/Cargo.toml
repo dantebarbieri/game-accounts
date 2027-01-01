@@ -39,6 +39,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 game-ratings = { path = "../crates/ratings" }
+resvg = { version = "0.51", default-features = false, features = ["text"] }
+ttf-noto-sans = { version = "0.1.2", default-features = false, features = ["bold"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

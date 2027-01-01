@@ -1,7 +1,7 @@
 # Hand-scored games
 
 Status: contract v1, `@danteb/accounts-client` 0.6.0, migrations
-`0007_manual_games.sql` and `0008_manual_shares.sql`.
+`0007_manual_games.sql`, `0008_manual_shares.sql` and `0010_scorecard_previews.sql`.
 
 Skyjo, Flip 7, Five Crowns and Rage have a `/scorecard` page for games played in person
 with real cards. The page keeps each score sheet in `localStorage`. A signed-in
@@ -153,7 +153,7 @@ the recorder, who deletes instead.
 game gets a 404.
 
 ```json
-{"url": "https://games.danteb.com/skyjo/scorecard/shared#<token>",
+{"url": "https://games.danteb.com/accounts/scorecard/<preview_id>#<token>",
  "claim": {"url": "https://games.danteb.com/accounts/manual/claim#<token>",
            "expires_at": "...", "open_seats": ["Bo"]}}
 ```
@@ -175,6 +175,25 @@ Rounds and
 `@danteb/accounts-client/scorecard-share` has the dialog for both links,
 `openScorecardShareDialog({ historyId, title, request })`, which the history page and the
 games use.
+
+### Link previews
+
+Share the complete `url` returned by Accounts. Chat apps fetch
+`GET /accounts/scorecard/{preview_id}` without the fragment. The HTML includes
+Open Graph and Twitter card tags and a standings list. The 1200 × 630 PNG at
+`/accounts/scorecard/{preview_id}/scores.png` shows up to five players in
+finishing order. Only the sharer's account name appears, just as on the full
+scorecard. If the sharer kept score without playing or finished outside the
+first five, the preview credits them above the standings. Flip 7 also shows
+table totals for recorded busts, freezes and Flip 7s, omitting zero counts.
+The random preview ID alone reveals this summary, including the sharer's name.
+It cannot open the full sheet or claim a seat.
+
+The browser forwards the fragment to the game's shared scorecard page. Old
+links directly to that page still work, but their fragments are invisible to
+preview services. Copy the link from Share again to get a preview for an
+existing game. The page and image check for a live share on every request and
+send `no-store` and `noindex`. A chat app may keep a copy after sharing stops.
 
 ## Scorecard pages
 
