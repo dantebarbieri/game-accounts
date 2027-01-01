@@ -1,6 +1,6 @@
 # @danteb/accounts-client
 
-Browser-only, memory-only accounts client, v0.5.1. Importing is SSR-safe;
+Browser-only, memory-only accounts client, v0.5.2. Importing is SSR-safe;
 call `start()` only after mounting. The page must be on the same address as
 Accounts (`docs/single-origin.md`). Local/offline play never requires this client.
 
@@ -112,6 +112,9 @@ status. Both display the profile symbol/name, **Sign out**, and **Account settin
 Unclaimed accounts show an unclaimed label and both authentication choices.
 The links navigate to the accounts pages; the widget does not
 collect passwords, access tokens, or persist account data.
+
+Every link and button is at least 44 px high. The bar is about 52 px high on one line, and
+wraps onto more lines on narrow screens, so do not give it a fixed height.
 
 When Accounts is unavailable, the client retries by itself and **Try again** calls
 `start()`. Failures produce
