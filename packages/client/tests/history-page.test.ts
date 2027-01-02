@@ -16,6 +16,24 @@ const item = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("accounts history page", () => {
+  it("keeps a dated point per match and shows exactly the contributors to the average", () => {
+    const points = Array.from({ length: 12 }, (_, i) => ({
+      id: `game-${i}`, ended_at: new Date(Date.UTC(2026, 1, 20 - i)).toISOString(),
+      rating: 1500 - i * 10, lower: 1200, upper: 1700, decisions: 16, result: "win",
+      opponents: ["<img src=x>"], replay_url: i === 1 ? null : `https://example.test/replay/${i}`,
+    }));
+    const trend = renderTrends({ games: [], trends: [{ game: "Flip 7", version: "v1", ratings: points.map(p => p.rating), points }] });
+    expect(trend.textContent).toContain("~1455 Elo");
+    expect(trend.querySelectorAll(".trend-list")[0].children).toHaveLength(10);
+    expect(trend.querySelectorAll(".trend-list")[1].children).toHaveLength(2);
+    expect(trend.querySelector("time").dateTime).toBe(points[0].ended_at);
+    expect(trend.querySelector(".trend-selected a").href).toBe(points[0].replay_url);
+    expect(trend.querySelector("img")).toBeNull();
+    trend.querySelectorAll("button")[1].click();
+    expect(trend.querySelector(".trend-selected").textContent).toContain("Replay unavailable");
+    expect(trend.querySelector(".trend-selected").textContent).toContain("1490");
+    expect(trend.querySelectorAll("[aria-pressed=true]")).toHaveLength(1);
+  });
   it("shows a private range and compares only complete ten-game windows", () => {
     const review = { version: "v1", decisions: 12, rating: 1450, lower: 1300, upper: 1600 };
     expect(renderHistoryItem(item({ review })).textContent).toContain("~1450 Elo (1300–1600) · 12 decisions");

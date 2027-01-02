@@ -1,6 +1,6 @@
 import { formatAccountSymbol } from "./symbol.js";
 import { AccountsError, accountErrorMessage, fetchJson } from "./errors.js";
-import { mountActivity, mountHistory } from "./history.js";
+import { mountActivity, mountHistory } from "./history.js?v=2";
 import { enableAlerts } from "./alerts.js";
 import { mountPortal, renderGames } from "./portal.js";
 import { createShares } from "./shares.js";

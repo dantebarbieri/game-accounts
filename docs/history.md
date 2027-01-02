@@ -44,6 +44,14 @@ the entry. It never enters matchmaking, official ratings or shared scorecards.
 Filters return `trends` with up to 20 recent estimates per game, newest first,
 restricted to the analyzer version of the most recently played reviewed game.
 The page averages up to ten and compares two complete groups of ten when available.
+`points` parallels `ratings` for each trend. Each point contains the history
+`id`, original `ended_at`, `rating`, `lower`, `upper`, `decisions`, `result`,
+opponent display names and nullable `replay_url`. It is scoped to the caller's
+own seat. Opening an old review adds that game at its original position;
+reopening it updates the same point. Expand a game to see the dated chart,
+select a result and open its replay. The list separates the ten contributors
+to the current mean from earlier results. Games without estimates stay in
+history and do not count as zeroes.
 
 ## Internal API (game server to Accounts)
 
