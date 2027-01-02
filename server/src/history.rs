@@ -912,22 +912,54 @@ pub async fn filters(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
         .bind(me).fetch_all(&state.db).await?;
     let scores: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('game',e.game_id,'keys',jsonb_agg(DISTINCT s.key)) FROM history_entries e CROSS JOIN LATERAL jsonb_object_keys(e.scores) s(key) WHERE e.account_id=$1 GROUP BY e.game_id")
         .bind(me).fetch_all(&state.db).await?;
-    // Compare equal windows of up to ten games, keeping analyzer scales separate.
-    let trends: Vec<Value> = sqlx::query_scalar(
+    // Rank by play time, even when a review is saved weeks later. Limit before
+    // looking up players, and keep the newest analyzer scale for each game.
+    let rows = sqlx::query(&format!(
         "WITH recent AS (
-            SELECT game_id, review, row_number() OVER w AS n,
+            SELECT game_id, history_id, ended_at, seat, result, review,
                    first_value(review->>'version') OVER w AS version
             FROM history_entries WHERE account_id=$1 AND review IS NOT NULL
             WINDOW w AS (PARTITION BY game_id ORDER BY ended_at DESC, history_id DESC)
          ), samples AS (
-            SELECT game_id, version, array_agg((review->>'rating')::int ORDER BY n) AS ratings
-            FROM recent WHERE n <= 20 AND review->>'version'=version GROUP BY game_id,version
-         ) SELECT jsonb_build_object('game',game_id,'version',version,'ratings',ratings)
-           FROM samples ORDER BY game_id",
-    )
+            SELECT *, row_number() OVER (PARTITION BY game_id ORDER BY ended_at DESC, history_id DESC) AS n
+            FROM recent WHERE review->>'version'=version
+         ) SELECT s.*, h.local_ref, h.replay, g.origin, {} AS players
+           FROM samples s JOIN history_games h ON s.history_id=h.id JOIN games g ON s.game_id=g.id
+           WHERE s.n <= 20 ORDER BY s.game_id, s.n", player_names()
+    ))
     .bind(me)
     .fetch_all(&state.db)
     .await?;
+    let mut series = BTreeMap::<String, (String, Vec<Value>)>::new();
+    for row in rows {
+        let review: Value = row.get("review");
+        let players: Value = row.get("players");
+        let seat: i32 = row.get("seat");
+        let opponents: Vec<_> = players
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|player| player["seat"] != seat)
+            .filter_map(|player| player["name"].as_str())
+            .collect();
+        let points = &mut series
+            .entry(row.get("game_id"))
+            .or_insert_with(|| (row.get("version"), Vec::new()))
+            .1;
+        points.push(json!({
+            "id": row.get::<Uuid,_>("history_id"), "ended_at": row.get::<DateTime<Utc>,_>("ended_at"),
+            "rating": review["rating"], "lower":review["lower"], "upper":review["upper"],
+            "decisions":review["decisions"], "result":row.get::<String,_>("result"), "opponents":opponents,
+            "replay_url":replay_url(&row.get::<String,_>("origin"),row.get("local_ref"),&row.get("replay"))
+        }));
+    }
+    let trends: Vec<_> = series
+        .into_iter()
+        .map(|(game, (version, points))| {
+            let ratings: Vec<_> = points.iter().map(|p| &p["rating"]).collect();
+            json!({"game":game,"version":version,"ratings":ratings,"points":points})
+        })
+        .collect();
     Ok(Json(
         json!({"games":games,"opponents":opponents,"difficulties":difficulties,"bot_strategies":strategies,"facets":facets,"scores":scores,"trends":trends}),
     ))

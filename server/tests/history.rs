@@ -190,7 +190,8 @@ async fn private_reviews_are_seat_scoped_and_do_not_rate_games(db: PgPool) {
     let bob = bearer(&state, b).await;
     let mut review =
         json!({"seat":0,"version":"v1","decisions":16,"lower":1200,"rating":1400,"upper":1600});
-    for i in 0..3 {
+    // Reviewing an older match last must not move it ahead of a newer one.
+    for i in [2, 0, 1] {
         let local = Uuid::new_v4();
         let body = report(
             vec![
@@ -228,14 +229,26 @@ async fn private_reviews_are_seat_scoped_and_do_not_rate_games(db: PgPool) {
         }
     }
     let items = list(&state, &alice, "").await;
-    assert_eq!(items["items"][0]["review"], review);
+    assert_eq!(items["items"][0]["review"]["rating"], 1402);
     assert_eq!(items["items"][0]["rated"], false);
     assert!(list(&state, &bob, "").await["items"][0]["review"].is_null());
     let filters = "/v1/me/history/filters";
-    assert_eq!(
-        call(&state, "GET", filters, None, &alice).await.1["trends"],
-        json!([{"game":"stratego","version":"v1","ratings":[1402,1401]}])
-    );
+    let trends = &call(&state, "GET", filters, None, &alice).await.1["trends"];
+    assert_eq!(trends.as_array().unwrap().len(), 1);
+    let trend = &trends[0];
+    assert_eq!(trend["game"], "stratego");
+    assert_eq!(trend["version"], "v1");
+    assert_eq!(trend["ratings"], json!([1402, 1401]));
+    let points = trend["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    for (i, point) in points.iter().enumerate() {
+        let item = &items["items"][i];
+        for key in ["id", "ended_at", "result", "replay_url"] {
+            assert_eq!(point[key], item[key]);
+        }
+        assert_eq!(point["rating"], item["review"]["rating"]);
+        assert_eq!(point["opponents"], json!([item["players"][1]["name"]]));
+    }
     assert_eq!(
         call(&state, "GET", filters, None, &bob).await.1["trends"],
         json!([])

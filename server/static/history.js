@@ -147,18 +147,100 @@ function leaveButton(item, li, bearer) {
   return button;
 }
 
+// Points arrive newest first. The plot runs from left to right by game end
+// time, even for a review first opened much later.
+function trendPlot(name, points, average) {
+  const svg = (tag, attrs, text) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const times = points.map(p => Date.parse(p.ended_at));
+  const ratings = points.map(p => p.rating);
+  const start = times.at(-1), end = times[0];
+  const low = Math.floor((Math.min(...ratings) - 20) / 25) * 25;
+  const high = Math.ceil((Math.max(...ratings) + 20) / 25) * 25;
+  const x = i => end === start ? 200 : 55 + 290 * (times[i] - start) / (end - start);
+  const y = rating => 16 + 110 * (high - rating) / (high - low);
+  const plot = svg("svg", { viewBox: "0 0 360 144", role: "img", "aria-label": `${name} estimated Elo by date played. Values are listed below.` });
+  for (const value of [low, average, high]) {
+    const mean = value === average;
+    plot.append(svg("line", { x1: 47, x2: 353, y1: y(value), y2: y(value), stroke: mean ? "var(--muted)" : "var(--line)", "stroke-dasharray": mean ? "5 4" : "none" }));
+    if (!mean || (y(low) - y(value) > 16 && y(value) - y(high) > 16)) {
+      plot.append(svg("text", { x: 41, y: y(value) + 5, "text-anchor": "end", fill: "var(--muted)", "font-size": 13 }, value));
+    }
+  }
+  if (points.length > 1) plot.append(svg("polyline", {
+    points: points.map((p, i) => `${x(i)},${y(p.rating)}`).join(" "), fill: "none",
+    stroke: "var(--accent)", "stroke-width": 2.5, "stroke-linejoin": "round"
+  }));
+  const selected = el("div", { className: "trend-selected", role: "status" });
+  const list = el("ol", { className: "trend-list" });
+  const older = el("ol", { className: "trend-list" });
+  const rows = points.map((p, i) => {
+    const dot = svg("circle", { cx: x(i), cy: y(p.rating), r: 4, fill: i < 10 ? "var(--accent)" : "var(--muted)", stroke: "var(--card)", "stroke-width": 1.5 });
+    plot.append(dot);
+    const outcome = RESULTS[p.result] ?? "Game";
+    const date = when(p.ended_at);
+    const other = p.opponents.length ? ` · ${p.opponents.join(", ")}` : "";
+    const button = el("button", { type: "button" },
+      el("span", {}, el("time", { dateTime: p.ended_at, textContent: date }),
+        el("span", { className: "small", textContent: `${outcome}${other}` })),
+      el("strong", { textContent: `~${p.rating}` }));
+    button.addEventListener("click", () => select(i));
+    (i < 10 ? list : older).append(el("li", {}, button));
+    return { button, outcome, date, other };
+  });
+  // A separate marker and the list keep coincident dates selectable.
+  const marker = svg("circle", { r: 7, fill: "none", stroke: "var(--text)", "stroke-width": 2, "pointer-events": "none" });
+  plot.append(marker);
+  function select(i) {
+    const p = points[i], { date, outcome, other } = rows[i];
+    rows.forEach(({ button }, index) => button.setAttribute("aria-pressed", String(index === i)));
+    marker.setAttribute("cx", x(i));
+    marker.setAttribute("cy", y(p.rating));
+    selected.replaceChildren(el("strong", { textContent: `~${p.rating} Elo · ${outcome}` }),
+      el("p", { textContent: `${date}${other}` }),
+      el("p", { className: "small", textContent: `${p.lower}–${p.upper} · ${p.decisions} decisions · ${i < 10 ? "In average" : "Earlier game"}` }),
+      replayLink(p));
+  }
+  plot.addEventListener("click", event => {
+    const matrix = plot.getScreenCTM();
+    if (!matrix) return;
+    const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    const distance = i => Math.hypot(x(i) - at.x, y(ratings[i]) - at.y);
+    select(points.reduce((best, _, i) => distance(i) < distance(best) ? i : best, 0));
+  });
+  select(0);
+  const sameDay = new Date(start).toDateString() === new Date(end).toDateString();
+  const tick = time => new Date(time).toLocaleString(undefined, sameDay ? { timeStyle: "short" } : { dateStyle: "short" });
+  const dates = el("div", { className: "trend-dates small" }, el("span", { textContent: tick(start) }),
+    start === end ? null : el("span", { textContent: tick(end) }));
+  return el("div", { className: "trend-plot" }, plot, dates,
+    el("p", { className: "small", textContent: points.length === 1 ? "One reviewed game. A second will start the line." : `Dashed line: average of the last ${Math.min(10, points.length)} reviewed games. Select a point or a game below.` }),
+    selected, el("h3", { textContent: `Games behind the average (${Math.min(10, points.length)})` }), list,
+    points.length > 10 ? el("details", {}, el("summary", { textContent: `Earlier games (${points.length - 10})` }), older) : null);
+}
+
 export function renderTrends({ games, trends }) {
-  const section = el("details", {}, el("summary", { textContent: "Private performance trends" }),
-    el("p", { className: "meta", textContent: "Estimates from recent game reviews, including casual and bot games. These averages are independent of your competitive rating and history filters." }));
+  const section = el("details", { className: "performance" }, el("summary", { textContent: "Private performance trends" }),
+    el("p", { className: "small", textContent: "Choose a game to see estimates by date played. Reviews count when they have an estimate, including casual and bot games. Filters and competitive ratings are separate." }));
   const average = values => Math.round(values.reduce((sum, n) => sum + n, 0) / values.length);
-  for (const { game, version, ratings } of trends) {
+  for (const { game, version, ratings, points } of trends) {
+    if (!ratings.length) continue;
     const name = games.find(g => g.id === game)?.name ?? game;
     const n = Math.min(10, ratings.length);
     const current = average(ratings.slice(0, n));
     const change = ratings.length === 20 ? current - average(ratings.slice(10)) : null;
     const comparison = change === null ? "" : ` · ${change > 0 ? "+" : ""}${change} vs. previous 10`;
-    section.append(el("p", {}, el("strong", { textContent: `${name}${version.includes("team") ? " (team)" : ""}: ~${current} Elo` }),
-      ` · ${n} recent ${n === 1 ? "review" : "reviews"}${comparison}`));
+    const heading = el("strong", { textContent: `${name}${version.includes("team") ? " (team)" : ""}: ~${current} Elo` });
+    const summary = ` · ${n} recent ${n === 1 ? "review" : "reviews"}${comparison}`;
+    if (points?.length !== ratings.length) {
+      section.append(el("p", {}, heading, summary));
+      continue;
+    }
+    section.append(el("details", { className: "trend" }, el("summary", {}, heading, summary), trendPlot(name, points, current)));
   }
   return section;
 }

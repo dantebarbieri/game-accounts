@@ -43,8 +43,11 @@ export interface HistoryFilter {
   scores?: Record<string, { min?: number; max?: number }>;
   sort?: "ended_at" | "duration" | "score"; order?: "asc" | "desc"; limit?: number; cursor?: string;
 }
+export interface PerformancePoint extends Pick<PerformanceReview, "rating" | "lower" | "upper" | "decisions"> {
+  id: string; ended_at: string; result: HistoryResult; opponents: string[]; replay_url: string | null;
+}
 export interface HistoryFilters {
-  trends?: { game: string; version: string; ratings: number[] }[];
+  trends?: { game: string; version: string; ratings: number[]; points?: PerformancePoint[] }[];
   games: { id: string; name: string; count: number }[];
   opponents: { id: string; name: string; bot: boolean; count: number }[];
   difficulties: string[]; bot_strategies: string[];
